@@ -43,10 +43,9 @@ pub fn browser_args(cores: usize, ram_gb: u64, night: bool, game: bool, safe: bo
         "--enable-gpu-rasterization".into(),
         "--enable-zero-copy".into(),
         format!("--num-raster-threads={}", (cores / 2).clamp(1, 4)),
-        // onglets d'un même site dans un seul processus (tas V8 et caches communs) :
-        // mesuré -14 % de RAM commitée et -13 processus sur 50 onglets / 15 sites.
-        // Revers : un plantage du processus emporte tous les onglets de ce site.
-        "--process-per-site".into(),
+        // Pas de --process-per-site : il logeait tous les onglets d'un site dans le processus de l'onglet affiché, qui ne
+        // peut être ni gelé ni vidé. Mesuré le 28/11 sur 6 onglets dont 5 YouTube : RAM privée 908-925 → 619-648 Mo
+        // (582 sans extension), contre +230 Mo de mémoire réservée et 4 processus de plus.
     ];
     // langue choisie qui n'est pas celle de Windows (lang::engine) : sans cet argument le moteur suit Windows. Mesuré :
     // il règle menus des pages, pages d'erreur, navigator.language et Accept-Language, et passe avant l'option de wry.
@@ -386,7 +385,7 @@ mod tests {
     fn args_adapt() {
         let small = browser_args(2, 4, true, false, false, None, "");
         assert!(small.contains("--num-raster-threads=1") && small.contains("--renderer-process-limit=4"));
-        assert!(small.contains("WebContentsForceDark") && small.contains("msSmartScreenProtection") && small.contains("--process-per-site"));
+        assert!(small.contains("WebContentsForceDark") && small.contains("msSmartScreenProtection") && !small.contains("--process-per-site"));
         let big = browser_args(16, 32, false, false, false, None, "");
         assert!(big.contains("--num-raster-threads=4") && !big.contains("renderer-process-limit"));
         assert!(browser_args(16, 32, false, true, false, None, "").contains("--renderer-process-limit=12"));
