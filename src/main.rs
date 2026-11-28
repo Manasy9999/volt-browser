@@ -925,6 +925,18 @@ fn watch_url(wv: &WebView, f: impl Fn(String) + 'static) {
     let _ = unsafe { wv.webview().add_SourceChanged(&h, &mut token) };
 }
 
+/// Sort du plein écran, F11 comme vidéo : la page affichée `w` quitte aussi le sien, sinon elle resterait en plein
+/// écran dans la fenêtre rendue.
+fn leave_full(win: &Window, w: Option<&WebView>) {
+    if FULL.load(std::sync::atomic::Ordering::Relaxed) & FULL_PAGE != 0
+        && let Some(w) = w
+    {
+        let _ = w.evaluate_script(EXIT_FULL_JS);
+    }
+    FULL.store(0, std::sync::atomic::Ordering::Relaxed);
+    win.set_fullscreen(None);
+}
+
 /// Recrée un onglet déchargé (caché : `layout` l'affiche s'il est actif) ; `focus` : voir `make_tab`.
 fn revive(t: &mut Tab, win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, dark: bool, args: &str, cmp: &str, private: bool, focus: bool) {
     // Capture de la page laissée, affichée tout de suite pendant le rechargement derrière. Sans capture,
@@ -1685,6 +1697,13 @@ fn main() {
                     }
                     Ev::Key(_, k) => {
                         let i = tabs.iter().position(|t| t.id == active).unwrap_or(0);
+                        // barre d'adresse, recherche d'onglets ou tiroir demandés en plein écran : on en sort d'abord. Sinon
+                        // le clavier irait à l'interface invisible ; et une page passée en plein écran sur ce même Ctrl+L
+                        // recevrait l'adresse tapée (elle pourrait afficher une fausse barre d'adresse).
+                        if matches!(k.as_str(), "cl" | "csa" | "ch") && full() && !panel {
+                            leave_full(&win, tabs.get(i).and_then(|t| t.wv.as_ref()));
+                            dirty = true; // ces raccourcis s'arrêtent sans rendu : la mise en page doit réafficher l'interface
+                        }
                         match k.as_str() {
                             // Ctrl+N : nouvelle fenêtre ; Ctrl+Maj+N : fenêtre de navigation privée
                             "cn" => winop = Some(WinOp::New { private: false, tab: None, at: None }),
@@ -1700,9 +1719,6 @@ fn main() {
                             }
                             "ctab" => active = tabs[(i + 1) % tabs.len()].id,
                             "cstab" => active = tabs[(i + tabs.len() - 1) % tabs.len()].id,
-                            // barre d'adresse et tiroir cachés par le plein écran : rien, sinon le clavier partirait dans
-                            // l'interface invisible (et le tiroir apparaîtrait d'un coup à la sortie)
-                            "cl" | "csa" | "ch" if full() && !panel => return,
                             "cd" => {
                                 toggle_fav(&mut s, &tabs[i]);
                                 save(&s, &cfg_path);
@@ -1738,16 +1754,13 @@ fn main() {
                             // comprise (sinon la page resterait en plein écran dans la fenêtre rendue). Vraie touche seulement
                             // (audio::watch_f11, fenêtre) : la page affichée reçoit le clavier, comme dans les autres navigateurs.
                             "f11" => {
-                                let on = !full();
                                 let w = tabs.get(i).and_then(|t| t.wv.as_ref());
-                                if !on
-                                    && FULL.load(std::sync::atomic::Ordering::Relaxed) & FULL_PAGE != 0
-                                    && let Some(w) = w
-                                {
-                                    let _ = w.evaluate_script(EXIT_FULL_JS);
+                                if full() {
+                                    leave_full(&win, w);
+                                } else {
+                                    FULL.store(FULL_F11, std::sync::atomic::Ordering::Relaxed);
+                                    win.set_fullscreen(Some(Fullscreen::Borderless(None)));
                                 }
-                                FULL.store(if on { FULL_F11 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
-                                win.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
                                 if !panel && let Some(w) = w {
                                     let _ = w.focus();
                                 }
