@@ -1588,8 +1588,7 @@ function renderExts(list){
 // ===== extensions : icônes de la barre d'adresse (flèche), recommandées, bouton « Installer dans Volt » des fiches du Store =====
 let EXTS=null,exKey="",exShown=null,exStop=null;const exBusy=new Set(); // EXTS : null tant que Volt n'a pas envoyé la liste
 const REC=[["ddkjiahejlhfcafbddmgiahcphecmpfh","uBlock Origin Lite",T("Bloque les pubs et les traqueurs, pages plus légères. La version classique d'uBlock Origin n'est plus proposée sur le Chrome Web Store."),'<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>'],
-  ["mnjggcdmjocbbbhaepdhchncahnbgone","SponsorBlock",T("Saute les passages sponsorisés des vidéos YouTube."),'<path d="m5 4 10 8-10 8z"/><path d="M19 5v14"/>'],
-  ["aapbdbdomjkkjkaonfhkkikfgjllcleb",T("Google Traduction"),T("Traduit le texte que vous sélectionnez dans une page."),'<path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/>']];
+  ["mnjggcdmjocbbbhaepdhchncahnbgone","SponsorBlock",T("Saute les passages sponsorisés des vidéos YouTube."),'<path d="m5 4 10 8-10 8z"/><path d="M19 5v14"/>']];
 // fiche d'extension du Store -> son ID (32 lettres a-p, comme ext::parse_id)
 const storeId=u=>/^https:\/\/(chromewebstore\.google\.com\/detail\/|chrome\.google\.com\/webstore\/detail\/)/.test(u)&&(u.match(/(?<![a-p])[a-p]{32}(?![a-p])/)||[])[0];
 const installed=id=>(EXTS||[]).find(e=>e.store===id);
