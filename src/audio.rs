@@ -1,14 +1,17 @@
 // Son par onglet (détection « joue de l'audio », sourdine), plein écran et icône du site, via l'API WebView2.
 use webview2_com::{
-    ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
-    GetNonDefaultPermissionSettingsCompletedHandler, NewWindowRequestedEventHandler, SetPermissionStateCompletedHandler, WebMessageReceivedEventHandler,
-    ZoomFactorChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler, NewWindowRequestedEventHandler, SetPermissionStateCompletedHandler,
+    WebMessageReceivedEventHandler, ZoomFactorChangedEventHandler,
     Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT, ICoreWebView2Profile4,
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_STATE, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        ICoreWebView2Profile4,
     },
     Microsoft::Web::WebView2::Win32::{ICoreWebView2_8, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_28, ICoreWebView2Environment15},
     take_pwstr,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_CONTROL, VK_F11, VK_SHIFT};
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
 
@@ -43,6 +46,39 @@ pub fn watch_fullscreen(wv: &WebView, f: impl Fn(bool) + 'static) {
     }));
     let mut token = 0i64;
     let _ = unsafe { wv.webview().add_ContainsFullScreenElementChanged(&h, &mut token) };
+}
+
+/// Ctrl ou Maj enfoncé : Ctrl+F11 et Maj+F11 restent aux pages (nouvelle feuille de Sheets, « Step Out » de VS Code web).
+/// État partagé avec le fil du moteur (entrées attachées) ; l'état physique en plus, au cas où.
+pub fn ctrl_or_shift() -> bool {
+    [VK_CONTROL, VK_SHIFT].iter().any(|k| unsafe { GetKeyState(i32::from(k.0)) < 0 || GetAsyncKeyState(i32::from(k.0)) < 0 })
+}
+
+/// F11 seul dans cette vue : `f()`. Pris par le moteur avant la page, il marche quel que soit le cadre qui a le clavier
+/// (cadre d'un autre site, page d'erreur, lecteur PDF) et aucun site ne peut le simuler ; la page ne le voit pas. Une
+/// touche tenue (répétition) ne rebascule pas.
+pub fn watch_f11(wv: &WebView, f: impl Fn() + 'static) {
+    let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(a) = args else { return Ok(()) };
+        if ctrl_or_shift() {
+            return Ok(());
+        }
+        let (mut kind, mut vk, mut st) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0u32, COREWEBVIEW2_PHYSICAL_KEY_STATUS::default());
+        unsafe {
+            a.KeyEventKind(&mut kind)?;
+            a.VirtualKey(&mut vk)?;
+            a.PhysicalKeyStatus(&mut st)?;
+        }
+        if vk == u32::from(VK_F11.0) && (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP) {
+            unsafe { a.SetHandled(true)? };
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !st.WasKeyDown.as_bool() {
+                f();
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    let _ = unsafe { wv.controller().add_AcceleratorKeyPressed(&h, &mut token) };
 }
 
 /// Appelle `f(adresse)` quand la page annonce son icône (balise <link rel="icon">, ou /favicon.ico trouvé par le moteur).

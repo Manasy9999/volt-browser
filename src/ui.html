@@ -2866,7 +2866,7 @@ $("#hgo").onclick=()=>{if($("#hlnk").checked)send({cmd:"shortcuts"});save({welco
 addEventListener("keydown",e=>{
   const k=(e.ctrlKey?"c":"")+(e.shiftKey?"s":"")+e.key.toLowerCase();
   if(k==="sescape"){e.preventDefault();openSection("tasks");return}
-  if(["ct","cw","cl","ctab","cstab","cst","cn","csn","cf","cj","csa","f11","c1","c2","c3","c4","c5","c6","c7","c8","c9"].includes(k)){e.preventDefault();k==="cl"?focusUrl():k==="csa"?tabSearch():window.ipc.postMessage(k)}
+  if(["ct","cw","cl","ctab","cstab","cst","cn","csn","cf","cj","csa","c1","c2","c3","c4","c5","c6","c7","c8","c9"].includes(k)){e.preventDefault();k==="cl"?focusUrl():k==="csa"?tabSearch():window.ipc.postMessage(k)}
   if(k==="cd"){e.preventDefault();window.ipc.postMessage("cd")}
   if(k==="ch"){e.preventDefault();toggleDrawer()}
   if(e.key==="Escape"&&!$("#ved").hidden){closeVigEd();return}

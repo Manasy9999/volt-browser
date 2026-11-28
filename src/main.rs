@@ -36,12 +36,14 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNOCANCEL, MessageBoxW};
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WindowFromPoint};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, HWND_BOTTOM, HWND_TOP, IsChild, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WindowFromPoint};
 use windows::core::{BOOL, Interface, PWSTR};
 use tao::{
     dpi::PhysicalPosition,
-    event::{ElementState, Event, MouseButton, StartCause, WindowEvent},
+    event::{ElementState, Event, KeyEvent, MouseButton, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    keyboard::KeyCode,
     platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Theme as WinTheme, Window, WindowBuilder, WindowId},
 };
@@ -60,11 +62,16 @@ static FAVH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 // alors devant la page au lieu de la pousser, la page ne bouge pas.
 static OVER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-// Une page est en plein écran (vidéo) : la page prend toute la fenêtre.
-static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Fenêtre en plein écran, la page prend toute la fenêtre : demandé par F11 et/ou par la page (vidéo). Deux bits, pour
+// que la sortie d'une vidéo laisse le F11 en place et que F11 sorte de tout.
+static FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const FULL_F11: u8 = 1;
+const FULL_PAGE: u8 = 2;
+// Fait sortir la page de son plein écran (vidéo) ; sans effet si elle n'y est pas.
+const EXIT_FULL_JS: &str = "document.fullscreenElement&&document.exitFullscreen()";
 
 fn full() -> bool {
-    FULL.load(std::sync::atomic::Ordering::Relaxed)
+    FULL.load(std::sync::atomic::Ordering::Relaxed) != 0
 }
 
 // Réglage « remplir les formulaires » : le moteur retient et propose nom, adresse, e-mail, téléphone (jamais les mots de
@@ -90,12 +97,13 @@ fn top() -> f64 {
 const BORDER: f64 = 4.0;
 const UI: &str = include_str!("ui.html");
 // Raccourcis captés dans les pages web ; seule cette liste est acceptée depuis un site.
-// raccourcis pris par Volt avant la page : Ctrl (c), Maj (s) puis la touche
-const KEYS: [&str; 24] = ["ct", "cw", "cl", "ctab", "cstab", "cd", "ch", "cst", "cn", "csn", "cf", "cj", "csa", "sescape", "f11", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"];
+// raccourcis pris par Volt avant la page : Ctrl (c), Maj (s) puis la touche. F11 n'y est pas : le moteur le donne
+// lui-même (audio::watch_f11), un script de page ne le voit pas dans un cadre.
+const KEYS: [&str; 23] = ["ct", "cw", "cl", "ctab", "cstab", "cd", "ch", "cst", "cn", "csn", "cf", "cj", "csa", "sescape", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"];
 // Ctrl+clic ou clic molette sur un lien : signalé juste avant que le moteur demande la nouvelle fenêtre, pour l'ouvrir
 // en arrière-plan comme les autres navigateurs (le moteur, lui, ne dit pas où l'utilisateur la veut).
 const BG_JS: &str = r#"(()=>{const a=e=>e.target&&e.target.closest&&e.target.closest('a[href]');addEventListener('click',e=>{if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&a(e))window.ipc.postMessage('bg')},true);addEventListener('auxclick',e=>{if(e.button===1&&a(e))window.ipc.postMessage('bg')},true)})()"#;
-const KEY_JS: &str = r#"addEventListener('keydown',e=>{const k=(e.ctrlKey?'c':'')+(e.shiftKey?'s':'')+e.key.toLowerCase();if(['ct','cw','cl','ctab','cstab','cd','ch','cst','cn','csn','cf','cj','csa','sescape','f11','c1','c2','c3','c4','c5','c6','c7','c8','c9'].includes(k)){e.preventDefault();window.ipc.postMessage(k)}},true)"#;
+const KEY_JS: &str = r#"addEventListener('keydown',e=>{const k=(e.ctrlKey?'c':'')+(e.shiftKey?'s':'')+e.key.toLowerCase();if(['ct','cw','cl','ctab','cstab','cd','ch','cst','cn','csn','cf','cj','csa','sescape','c1','c2','c3','c4','c5','c6','c7','c8','c9'].includes(k)){e.preventDefault();window.ipc.postMessage(k)}},true)"#;
 // Mémorise les champs où l'utilisateur a tapé (jamais leur contenu) ; composedPath : champs dans un shadow DOM.
 const TYPED_JS: &str = r#"addEventListener('input',e=>{const t=e.composedPath()[0];if(t.tagName=='TEXTAREA'||t.isContentEditable||(t.tagName=='INPUT'&&/^(text|search|email|url|tel|number|password)$/.test(t.type)))(window.__voltTyped||=new Set).add(t)},true)"#;
 // Gestionnaire de mots de passe : repère un formulaire de connexion (champ `password` + identifiant associé) et le signale
@@ -315,7 +323,7 @@ struct Parked {
     over: u32,
     drawer: bool,
     drawer_w: u32,
-    full: bool,
+    full: u8,
 }
 
 /// Opération sur les fenêtres, demandée pendant un évènement et faite à la fin de son traitement.
@@ -917,12 +925,12 @@ fn watch_url(wv: &WebView, f: impl Fn(String) + 'static) {
     let _ = unsafe { wv.webview().add_SourceChanged(&h, &mut token) };
 }
 
-/// Recrée un onglet déchargé (caché : `layout` l'affiche s'il est actif).
-fn revive(t: &mut Tab, win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, dark: bool, args: &str, cmp: &str, private: bool) {
+/// Recrée un onglet déchargé (caché : `layout` l'affiche s'il est actif) ; `focus` : voir `make_tab`.
+fn revive(t: &mut Tab, win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, dark: bool, args: &str, cmp: &str, private: bool, focus: bool) {
     // Capture de la page laissée, affichée tout de suite pendant le rechargement derrière. Sans capture,
     // rien : une page d'attente a été mesurée, elle ne s'affichait jamais et coûtait 50 ms.
     let html = t.url.starts_with("http").then(|| preview::page(&preview_of(t.id), &t.url)).flatten().map(|h| (h, preview::bg(&preview_of(t.id)).unwrap_or(LOADING_BG)));
-    let (w, c) = make_tab(win, ctx, proxy, t.id, &t.url, html, dark, args, cmp, private);
+    let (w, c) = make_tab(win, ctx, proxy, t.id, &t.url, html, dark, args, cmp, private, focus);
     (t.wv, t.cmp) = (Some(w), c);
     t.loading = true;
 }
@@ -964,8 +972,10 @@ fn unload_over_budget(tabs: &mut [Tab], active: u32, keep: u32, keep_frozen: u32
 }
 
 /// `html` : page d'aperçu ou d'attente à afficher d'abord (elle part elle-même vers `url`) et fond du moteur derrière ;
-/// `cmp` : script des bandeaux de cookies ("" = aucun). Renvoie le webview et l'identifiant de ce script.
-fn make_tab(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, id: u32, url: &str, html: Option<(String, (u8, u8, u8, u8))>, dark: bool, args: &str, cmp: &str, private: bool) -> (WebView, String) {
+/// `cmp` : script des bandeaux de cookies ("" = aucun) ; `focus` : la vue prend le clavier à sa naissance, seulement si
+/// c'est l'onglet qu'on va afficher (né en arrière-plan ou au survol, il le garderait caché et les touches s'y perdraient).
+/// Renvoie le webview et l'identifiant de ce script.
+fn make_tab(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, id: u32, url: &str, html: Option<(String, (u8, u8, u8, u8))>, dark: bool, args: &str, cmp: &str, private: bool, focus: bool) -> (WebView, String) {
     let (p1, p2, p3, p4, p5) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
     // retour avec aperçu : fond du moteur à la couleur de la page, le passage de l'aperçu à la page ne montre plus de gris
     let bg = html.as_ref().map_or(LOADING_BG, |h| h.1);
@@ -976,6 +986,7 @@ fn make_tab(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, id: 
         .with_bounds(content_rect(win))
         // caché à la naissance : `layout` n'affiche que l'actif, sinon un onglet ouvert en arrière-plan flashe en noir
         .with_visible(false)
+        .with_focused(focus)
         .with_browser_extensions_enabled(true)
         .with_incognito(private)
         .with_devtools(true)
@@ -1043,6 +1054,10 @@ fn make_tab(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, id: 
     audio::watch_fullscreen(&wv, move |on| {
         let _ = p6.send_event(Ev::Fullscreen(id, on));
     });
+    let p13 = proxy.clone();
+    audio::watch_f11(&wv, move || {
+        let _ = p13.send_event(Ev::Key(Src::Tab(id), "f11".into()));
+    });
     let p8 = proxy.clone();
     audio::watch_icon(&wv, move |u| {
         let _ = p8.send_event(Ev::Icon(id, u));
@@ -1081,9 +1096,9 @@ fn make_window(target: &EventLoopWindowTarget<Ev>, at: Option<PhysicalPosition<i
 /// Interface d'une fenêtre (onglets, barre d'adresse, réglages). `private` : hors du profil comme ses onglets, pour que
 /// les icônes de sites qu'elle charge ne laissent rien dans le profil normal.
 fn make_ui(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, args: &str, ext_dir: &std::path::Path, private: bool) -> WebView {
-    let (p, pn, wid) = (proxy.clone(), proxy.clone(), win.id());
+    let (p, pn, pf, wid) = (proxy.clone(), proxy.clone(), proxy.clone(), win.id());
     // Le premier webview fixe l'environnement : mêmes options (extensions activées) partout.
-    WebViewBuilder::new_with_web_context(ctx)
+    let ui = WebViewBuilder::new_with_web_context(ctx)
         .with_html(lang::ui(UI, ""))
         // l'interface ne part jamais ailleurs : un fichier ou un lien déposé dessus (page de favoris, barre d'onglets)
         // s'ouvre dans un onglet au lieu de la remplacer
@@ -1105,7 +1120,11 @@ fn make_ui(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, args:
             let _ = p.send_event(if KEYS.contains(&b.as_str()) { Ev::Key(Src::Win(wid), b) } else { Ev::Ui(wid, b) });
         })
         .build_as_child(win)
-        .expect("interface")
+        .expect("interface");
+    audio::watch_f11(&ui, move || {
+        let _ = pf.send_event(Ev::Key(Src::Win(wid), "f11".into()));
+    });
+    ui
 }
 
 /// `volt.exe --uninstall` (bouton Désinstaller de Windows) : demande confirmation, retire raccourcis et enregistrement de
@@ -1258,7 +1277,7 @@ fn main() {
         // VOLT_EAGER : charge d'un coup les `keep_loaded` premiers (tests de charge ; tout charger a fait planter la machine).
         let eager = std::env::var_os("VOLT_EAGER").is_some() && (s.keep_loaded == 0 || next_id <= s.keep_loaded);
         // URL reçue en argument : c'est elle qu'on affiche, inutile de charger le 1er onglet restauré
-        let (wv, cmp) = ((next_id == 1 && url_arg.is_none()) || eager).then(|| make_tab(&win, &mut ctx, &proxy, next_id, u, None, s.dark_web, &args, &cmp_js(&s), false)).unzip();
+        let (wv, cmp) = ((next_id == 1 && url_arg.is_none()) || eager).then(|| make_tab(&win, &mut ctx, &proxy, next_id, u, None, s.dark_web, &args, &cmp_js(&s), false, next_id == 1 && url_arg.is_none())).unzip();
         let title = hist.iter().find(|h| &h.url == u).map_or(u.clone(), |h| h.title.clone());
         let (pinned, n) = (restored && next_id <= s.pinned, next_id as usize - 1);
         tabs.push(Tab { id: next_id, wv, title, url: u.clone(), loading: next_id == 1 && url_arg.is_none(), audio: false, muted: false, seen: Instant::now(), frozen: false, typed: false, saved: None, pinned, cmp: cmp.unwrap_or_default(), foreign: false, icon: String::new(), blocked: vec![], zoom: 1.0, bg: None, group: if restored && !pinned { saved_group(&saved_groups, n) } else { 0 } });
@@ -1266,7 +1285,7 @@ fn main() {
     let mut active = tabs.first().map_or(0, |t| t.id);
     if let Some(u) = &url_arg {
         next_id += 1;
-        let (wv, cmp) = make_tab(&win, &mut ctx, &proxy, next_id, u, None, s.dark_web, &args, &cmp_js(&s), false);
+        let (wv, cmp) = make_tab(&win, &mut ctx, &proxy, next_id, u, None, s.dark_web, &args, &cmp_js(&s), false, true);
         tabs.push(Tab { id: next_id, wv: Some(wv), title: u.clone(), url: u.clone(), loading: true, audio: false, muted: false, seen: Instant::now(), frozen: false, typed: false, saved: None, pinned: false, cmp, foreign: false, icon: String::new(), blocked: vec![], zoom: 1.0, bg: None, group: 0 });
         active = next_id;
     }
@@ -1365,11 +1384,14 @@ fn main() {
             }
         };
 
-        let mut open = |url: &str, tabs: &mut Vec<Tab>, active: &mut u32| {
+        // `active` : None = onglet ouvert en arrière-plan (on reste sur la page)
+        let mut open = |url: &str, tabs: &mut Vec<Tab>, active: Option<&mut u32>| {
             next_id += 1;
-            let (wv, cmp) = make_tab(&win, &mut ctx, &proxy, next_id, url, None, s.dark_web, &args, &cmp_js(&s), private);
+            let (wv, cmp) = make_tab(&win, &mut ctx, &proxy, next_id, url, None, s.dark_web, &args, &cmp_js(&s), private, active.is_some());
             tabs.push(Tab { id: next_id, wv: Some(wv), title: lang::t("Nouvel onglet"), url: url.into(), loading: true, audio: false, muted: false, seen: Instant::now(), frozen: false, typed: false, saved: None, pinned: false, cmp, foreign: false, icon: String::new(), blocked: vec![], zoom: 1.0, bg: None, group: 0 });
-            *active = next_id;
+            if let Some(a) = active {
+                *a = next_id;
+            }
         };
 
         match event {
@@ -1437,6 +1459,18 @@ fn main() {
                     front = win.id();
                 }
                 let _ = ui.evaluate_script(&format!("setDef({})", defaults::is_default()));
+            }
+            // Clavier sur la fenêtre elle-même et dans aucune vue (retour par Alt+Tab, vue cachée qui l'avait) : ni la page
+            // ni l'interface ne voient la touche. F11 seul bascule ; Échap sort d'une vidéo en plein écran, comme dans la page.
+            Event::WindowEvent { window_id, event: WindowEvent::KeyboardInput { event: KeyEvent { physical_key: k @ (KeyCode::F11 | KeyCode::Escape), state: ElementState::Pressed, repeat: false, .. }, is_synthetic: false, .. }, .. } => {
+                if k == KeyCode::F11 && !audio::ctrl_or_shift() {
+                    let _ = proxy.send_event(Ev::Key(Src::Win(window_id), "f11".into()));
+                } else if k == KeyCode::Escape
+                    && FULL.load(std::sync::atomic::Ordering::Relaxed) & FULL_PAGE != 0
+                    && let Some(w) = tabs.iter().find(|t| t.id == active).and_then(|t| t.wv.as_ref())
+                {
+                    let _ = w.evaluate_script(EXIT_FULL_JS);
+                }
             }
             // dernière fenêtre : Volt se ferme ; sinon seule cette fenêtre part (voir WinOp::Close)
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
@@ -1595,8 +1629,12 @@ fn main() {
                     }
                     Ev::Cmd(_) => {} // déjà changé en Ev::Ui ci-dessus
                     Ev::Fullscreen(_, on) => {
-                        FULL.store(on, std::sync::atomic::Ordering::Relaxed);
-                        win.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                        if on {
+                            FULL.fetch_or(FULL_PAGE, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            FULL.fetch_and(!FULL_PAGE, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        win.set_fullscreen(full().then_some(Fullscreen::Borderless(None)));
                     }
                     Ev::Icon(id, u) => {
                         if let Some(tab) = tabs.iter_mut().find(|x| x.id == id) {
@@ -1610,11 +1648,11 @@ fn main() {
                     }
                     // page ouverte par une extension (accueil à l'installation, parfois sur son site) : en arrière-plan, l'onglet regardé reste
                     // shortcut: un lien ouvert par l'utilisateur dans les 15 s d'une installation part aussi en arrière-plan ; suffisant tant que le moteur ne dit pas qui ouvre
-                    Ev::Open(_, url) if url.starts_with("chrome-extension://") || ext_at.is_some_and(|t| t.elapsed() < EXT_WELCOME) => open(&url, &mut tabs, &mut active.clone()),
+                    Ev::Open(_, url) if url.starts_with("chrome-extension://") || ext_at.is_some_and(|t| t.elapsed() < EXT_WELCOME) => open(&url, &mut tabs, None),
                     // lien ouvert par Ctrl+clic ou clic molette : en arrière-plan, on reste sur la page
                     Ev::Open(from, url) => {
                         let bg = from.and_then(|id| tabs.iter_mut().find(|t| t.id == id)).and_then(|t| t.bg.take()).is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
-                        if bg { open(&url, &mut tabs, &mut active.clone()) } else { open(&url, &mut tabs, &mut active) }
+                        open(&url, &mut tabs, (!bg).then_some(&mut active))
                     }
                     Ev::Bg(id) => {
                         if let Some(t) = tabs.iter_mut().find(|x| x.id == id) {
@@ -1631,7 +1669,7 @@ fn main() {
                     Ev::Blocked(id, url) => {
                         let Some(i) = tabs.iter().position(|t| t.id == id) else { return };
                         if cmp::site(&tabs[i].url).is_some_and(|h| cmp::covers(&h, &s.popup_allow)) {
-                            open(&url, &mut tabs, &mut active.clone());
+                            open(&url, &mut tabs, None);
                         } else {
                             if tabs[i].blocked.is_empty() && id == active {
                                 toast(&lang::t("Fenêtre surgissante bloquée"));
@@ -1653,7 +1691,7 @@ fn main() {
                             "csn" => winop = Some(WinOp::New { private: true, tab: None, at: None }),
                             "ct" => {
                                 let h = s.home.clone();
-                                open(&h, &mut tabs, &mut active)
+                                open(&h, &mut tabs, Some(&mut active))
                             }
                             "cw" => shut.push(active),
                             "cst" => {
@@ -1662,6 +1700,9 @@ fn main() {
                             }
                             "ctab" => active = tabs[(i + 1) % tabs.len()].id,
                             "cstab" => active = tabs[(i + tabs.len() - 1) % tabs.len()].id,
+                            // barre d'adresse et tiroir cachés par le plein écran : rien, sinon le clavier partirait dans
+                            // l'interface invisible (et le tiroir apparaîtrait d'un coup à la sortie)
+                            "cl" | "csa" | "ch" if full() && !panel => return,
                             "cd" => {
                                 toggle_fav(&mut s, &tabs[i]);
                                 save(&s, &cfg_path);
@@ -1693,13 +1734,22 @@ fn main() {
                                 let _ = ui.evaluate_script("tabSearch()");
                                 return;
                             }
-                            // F11 : la page seule, sans la barre du haut ; F11 de nouveau pour revenir
+                            // F11 : la page seule, sans la barre du haut ; F11 de nouveau sort de tout, vidéo en plein écran
+                            // comprise (sinon la page resterait en plein écran dans la fenêtre rendue). Vraie touche seulement
+                            // (audio::watch_f11, fenêtre) : la page affichée reçoit le clavier, comme dans les autres navigateurs.
                             "f11" => {
                                 let on = !full();
-                                FULL.store(on, std::sync::atomic::Ordering::Relaxed);
+                                let w = tabs.get(i).and_then(|t| t.wv.as_ref());
+                                if !on
+                                    && FULL.load(std::sync::atomic::Ordering::Relaxed) & FULL_PAGE != 0
+                                    && let Some(w) = w
+                                {
+                                    let _ = w.evaluate_script(EXIT_FULL_JS);
+                                }
+                                FULL.store(if on { FULL_F11 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
                                 win.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
-                                if let Some(w) = tabs.get(i).and_then(|t| t.wv.as_ref()) {
-                                    let _ = w.focus(); // la page garde le clavier : c'est elle qui reçoit le F11 de sortie
+                                if !panel && let Some(w) = w {
+                                    let _ = w.focus();
                                 }
                             }
                             // Ctrl+1 à 8 : l'onglet de ce rang ; Ctrl+9 : le dernier
@@ -1778,7 +1828,7 @@ fn main() {
                         }
                         Ok(doc) => {
                             let Some(page) = sign::page_url(&dir) else { return };
-                            open(&format!("{page}?lang={}&a={}", lang::code(), enc(&s.accent)), &mut tabs, &mut active);
+                            open(&format!("{page}?lang={}&a={}", lang::code(), enc(&s.accent)), &mut tabs, Some(&mut active));
                             if let Some(d) = doc {
                                 sign_docs.insert(active, d);
                             }
@@ -1990,7 +2040,7 @@ fn main() {
                             }
                             // favori ouvert dans un nouvel onglet (Ctrl+clic, clic du milieu)
                             "tab" => match defaults::web_url(&str_of("url")) {
-                                Some(u) => open(&u, &mut tabs, &mut active),
+                                Some(u) => open(&u, &mut tabs, Some(&mut active)),
                                 None => return,
                             },
                             "sort" => {
@@ -2161,10 +2211,10 @@ fn main() {
                                 let Some(k) = tabmenu::popup(win.hwnd(), &rows, None) else { return };
                                 tabs[i].blocked.clear();
                                 match urls.get(k) {
-                                    Some(u) => open(u, &mut tabs, &mut active),
+                                    Some(u) => open(u, &mut tabs, Some(&mut active)),
                                     None => {
                                         for u in &urls {
-                                            open(u, &mut tabs, &mut active.clone());
+                                            open(u, &mut tabs, None);
                                         }
                                         s.popup_allow.push(site);
                                         save(&s, &cfg_path);
@@ -2173,7 +2223,7 @@ fn main() {
                             }
                             "new" => {
                                 let h = s.home.clone();
-                                open(&h, &mut tabs, &mut active)
+                                open(&h, &mut tabs, Some(&mut active))
                             }
                             "select" => active = v["id"].as_u64().unwrap_or(active as u64) as u32,
                             // souris posée sur un onglet déchargé : rechargé caché avant le clic (~100-300 ms gagnés).
@@ -2195,7 +2245,7 @@ fn main() {
                                 if id != active
                                     && let Some(t) = tabs.iter_mut().find(|t| t.id == id && t.wv.is_none())
                                 {
-                                    revive(t, &win, &mut ctx, &proxy, s.dark_web, &args, &cmp_js(&s), private);
+                                    revive(t, &win, &mut ctx, &proxy, s.dark_web, &args, &cmp_js(&s), private, false);
                                     warm = Some((id, Instant::now()));
                                     dirty = true;
                                 }
@@ -2289,13 +2339,13 @@ fn main() {
                                     // comme Chrome : le nouvel onglet et la copie restent dans le groupe de l'onglet d'origine
                                     "new_right" => {
                                         let (h, at, g) = (s.home.clone(), tabmenu::new_at(&tabs, i), tabs[i].group);
-                                        open(&h, &mut tabs, &mut active);
+                                        open(&h, &mut tabs, Some(&mut active));
                                         tabs.last_mut().unwrap().group = g;
                                         tabmenu::move_last(&mut tabs, at);
                                     }
                                     "dup" => {
                                         let (u, p, g) = (tabs[i].url.clone(), tabs[i].pinned, tabs[i].group);
-                                        open(&u, &mut tabs, &mut active);
+                                        open(&u, &mut tabs, Some(&mut active));
                                         (tabs.last_mut().unwrap().pinned, tabs.last_mut().unwrap().group) = (p, g); // la copie d'un épinglé est épinglée, juste après lui
                                         tabmenu::move_last(&mut tabs, i + 1);
                                     }
@@ -2333,7 +2383,7 @@ fn main() {
                                     "reopen" => {
                                         let Some((at, u)) = closed.pop() else { return };
                                         let at = tabmenu::reopen_at(&tabs, at);
-                                        open(&u, &mut tabs, &mut active);
+                                        open(&u, &mut tabs, Some(&mut active));
                                         tabmenu::move_last(&mut tabs, at);
                                         tabmenu::adopt(&mut tabs, at);
                                     }
@@ -2434,7 +2484,9 @@ fn main() {
                                         Some(r) => {
                                             let k = win.scale_factor();
                                             let f = |i: usize| (r.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) * k).round() as i32;
-                                            let strip = CreateRectRgn(0, 0, 100_000, (top() * k).ceil() as i32);
+                                            // hauteur des barres même en plein écran (top() y vaut 0) : sinon, après F11, elles
+                                            // resteraient découpées hors de la fenêtre jusqu'à la fin de la notif
+                                            let strip = CreateRectRgn(0, 0, 100_000, ((TOP + FAVH.load(std::sync::atomic::Ordering::Relaxed) as f64) * k).ceil() as i32);
                                             let d = 2 * f(4); // r[4] : rayon des coins ; la région exclut ses bords droit et bas, d'où le +1
                                             let pop = CreateRoundRectRgn(f(0), f(1), f(0) + f(2) + 1, f(1) + f(3) + 1, d, d);
                                             let _ = CombineRgn(Some(strip), Some(strip), Some(pop), RGN_OR);
@@ -2801,6 +2853,13 @@ fn main() {
                                 let _ = ui.evaluate_script("renderHist([])");
                                 return;
                             }
+                            // plein écran avec le panneau (l'interface est alors visible) : la fenêtre ne se déplace ni ne se
+                            // redimensionne, et « Agrandir/Restaurer » sort du plein écran comme F11 (sinon tao le croirait actif)
+                            "drag" | "resize_top" if full() => return,
+                            "win_max" if full() => {
+                                let _ = proxy.send_event(Ev::Key(Src::Win(win.id()), "f11".into()));
+                                return;
+                            }
                             "drag" => {
                                 let _ = win.drag_window();
                                 return;
@@ -2879,7 +2938,7 @@ fn main() {
                                 match (act, ext::options_url(&ext_dir, &id)) {
                                     ("opts", Some(u)) => {
                                         panel = false;
-                                        open(&u, &mut tabs, &mut active);
+                                        open(&u, &mut tabs, Some(&mut active));
                                     }
                                     ("opts", None) => {
                                         toast(&lang::t("Cette extension n'a pas de page d'options"));
@@ -2923,9 +2982,20 @@ fn main() {
                         None => winop = Some(WinOp::Close),
                     }
                 }
+                // onglet en plein écran (vidéo) quitté ou fermé : sa page ne signalera plus sa sortie, on sort pour elle,
+                // sinon la fenêtre resterait en plein écran sans barre sur l'onglet suivant
+                if active != prev && FULL.load(std::sync::atomic::Ordering::Relaxed) & FULL_PAGE != 0 {
+                    if let Some(w) = tabs.iter().find(|t| t.id == prev).and_then(|t| t.wv.as_ref()) {
+                        let _ = w.evaluate_script(EXIT_FULL_JS);
+                    }
+                    FULL.fetch_and(!FULL_PAGE, std::sync::atomic::Ordering::Relaxed);
+                    win.set_fullscreen(full().then_some(Fullscreen::Borderless(None)));
+                }
                 if let Some(t) = tabs.iter_mut().find(|t| t.id == active) {
                     if t.wv.is_none() {
-                        revive(t, &win, &mut ctx, &proxy, s.dark_web, &args, &cmp_js(&s), private);
+                        // clavier seulement si on vient de le choisir ici : rechargé à cause d'un évènement d'une fenêtre
+                        // en arrière-plan, il le volerait à la fenêtre où l'on tape
+                        revive(t, &win, &mut ctx, &proxy, s.dark_web, &args, &cmp_js(&s), private, active != prev);
                     } else if active != prev {
                         t.saved = None; // resté chargé : rien à restaurer
                     }
@@ -2954,7 +3024,9 @@ fn main() {
                 // Affiche l'onglet actif, cache les autres (RAM minimale en mode jeu).
                 // Fenêtre réduite : tout est caché, donc plus aucun rendu ni travail pour la carte graphique.
                 let layout = |tabs: &Vec<Tab>, active: u32, panel: bool, game: bool, min: bool| {
-                    let _ = ui.set_visible(!full());
+                    // en plein écran, l'interface ne reste que si c'est elle qu'on regarde (favoris, réglages) : sinon écran noir
+                    let ui_on = !full() || panel;
+                    let _ = ui.set_visible(ui_on);
                     let _ = ui.set_bounds(ui_rect(&win, panel));
                     let _ = ui.set_memory_usage_level(if min { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
                     for (t, wv) in tabs.iter().filter_map(|t| Some((t, t.wv.as_ref()?))) {
@@ -2967,6 +3039,15 @@ fn main() {
                         let _ = wv.set_visible(on);
                         let _ = wv.set_memory_usage_level(if min || (game && t.id != active) { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
 
+                    }
+                    // clavier resté dans une vue qu'on vient de cacher (onglet quitté, interface masquée par le plein écran) :
+                    // toutes ses touches s'y perdraient, F11 compris. Il va à l'interface si c'est elle qu'on regarde, sinon à
+                    // la fenêtre, qui lit F11 et Échap. Jamais à une page : elle recevrait la frappe destinée à la barre
+                    // d'adresse, ou à un autre site quand une page simule Ctrl+Tab.
+                    let f = unsafe { GetFocus() };
+                    let holds = |w: &WebView| !f.is_invalid() && (w.hwnd() == f || unsafe { IsChild(w.hwnd(), f) }.as_bool());
+                    if !min && ((!ui_on && holds(&ui)) || tabs.iter().any(|t| (t.id != active || panel) && t.wv.as_ref().is_some_and(|w| holds(w)))) {
+                        let _ = if panel { ui.focus() } else { ui.focus_parent() };
                     }
                 };
                 let sync = |tabs: &Vec<Tab>, active: u32, s: &Settings, offer: usize, vault: &[vault::Entry], pw_forms: &HashSet<u32>, groups: &[Group], gedit: u32, cc: Option<&HashSet<u32>>| {
@@ -3062,7 +3143,7 @@ fn main() {
                             over: 0,
                             drawer: false,
                             drawer_w: 0,
-                            full: false,
+                            full: 0,
                         };
                         swap_win!(&mut p); // la courante est maintenant la nouvelle fenêtre
                         if !src_empty {
@@ -3079,7 +3160,7 @@ fn main() {
                             }
                             // onglet déchargé : rechargé dans sa nouvelle fenêtre
                             None => {
-                                let (v, c) = make_tab(&win, &mut ctx, &proxy, t.id, &t.url, None, s.dark_web, &args, &cmp_js(&s), private);
+                                let (v, c) = make_tab(&win, &mut ctx, &proxy, t.id, &t.url, None, s.dark_web, &args, &cmp_js(&s), private, true);
                                 (t.wv, t.cmp, t.loading) = (Some(v), c, true);
                             }
                         }
@@ -3088,7 +3169,7 @@ fn main() {
                     }
                     None => {
                         next_id += 1;
-                        let (v, c) = make_tab(&win, &mut ctx, &proxy, next_id, &s.home, None, s.dark_web, &args, &cmp_js(&s), private);
+                        let (v, c) = make_tab(&win, &mut ctx, &proxy, next_id, &s.home, None, s.dark_web, &args, &cmp_js(&s), private, true);
                         tabs.push(Tab { id: next_id, wv: Some(v), title: lang::t("Nouvel onglet"), url: s.home.clone(), loading: true, audio: false, muted: false, seen: Instant::now(), frozen: false, typed: false, saved: None, pinned: false, cmp: c, foreign: false, icon: String::new(), blocked: vec![], zoom: 1.0, bg: None, group: 0 });
                         active = next_id;
                     }
