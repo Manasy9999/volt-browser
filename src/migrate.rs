@@ -38,7 +38,8 @@ fn profile_dirs(root: &Path) -> Vec<String> {
 
 /// Fichier Cookies du profil (emplacement récent « Network/Cookies », ou ancien « Cookies »).
 fn cookies_file(profile: &Path) -> Option<PathBuf> {
-    [profile.join("Network").join("Cookies"), profile.join("Cookies")].into_iter().find(|f| f.is_file())
+    let cookies = crate::obf::d(crate::obf::COOKIES_FILE);
+    [profile.join(crate::obf::d(crate::obf::NETWORK)).join(&cookies), profile.join(&cookies)].into_iter().find(|f| f.is_file())
 }
 
 /// (navigateur, dossier racine, sous-dossier de profil) à partir d'un identifiant « clé/profil ».
@@ -53,14 +54,14 @@ pub fn sources() -> Value {
     let mut out = vec![];
     for (key, name, root) in browsers() {
         let Some(root) = Some(root).filter(|r| r.exists()) else { continue };
-        let state: Value = std::fs::read(root.join("Local State")).ok().and_then(|b| crate::parse_json(&b)).unwrap_or_default();
-        let has_key = state["os_crypt"]["encrypted_key"].is_string(); // clé nécessaire pour cookies et mots de passe
+        let state: Value = std::fs::read(root.join(crate::obf::d(crate::obf::LOCAL_STATE))).ok().and_then(|b| crate::parse_json(&b)).unwrap_or_default();
+        let has_key = state[crate::obf::d(crate::obf::OS_CRYPT).as_str()][crate::obf::d(crate::obf::ENCRYPTED_KEY).as_str()].is_string(); // clé nécessaire pour cookies et mots de passe
         let mut seen = std::collections::HashSet::new();
         for d in profile_dirs(&root) {
             let profile = root.join(&d);
             let cookies = has_key && cookies_file(&profile).is_some();
             let history = profile.join("History").is_file();
-            let passwords = has_key && profile.join("Login Data").is_file();
+            let passwords = has_key && profile.join(crate::obf::d(crate::obf::LOGIN_DATA)).is_file();
             let favorites = profile.join("Bookmarks").is_file();
             if !(cookies || history || passwords || favorites) {
                 continue;
@@ -102,13 +103,13 @@ pub fn read(id: &str, cookies: bool, history: bool, passwords: bool) -> Migrated
     let mut m = Migrated::default();
     let Some((_, root, d)) = locate(id) else { return m };
     let profile = root.join(&d);
-    let key = (cookies || passwords).then(|| std::fs::read(root.join("Local State")).ok().and_then(|b| chromium::master_key(&b))).flatten();
+    let key = (cookies || passwords).then(|| std::fs::read(root.join(crate::obf::d(crate::obf::LOCAL_STATE))).ok().and_then(|b| chromium::master_key(&b))).flatten();
     if cookies
         && let Some(f) = cookies_file(&profile)
         && let Some(db) = read_db(&f, &mut m)
         && let Some(k) = &key
     {
-        m.app_bound |= chromium::app_bound_present(&db, "cookies", "encrypted_value");
+        m.app_bound |= chromium::app_bound_present(&db, &crate::obf::d(crate::obf::COOKIES_TBL), &crate::obf::d(crate::obf::ENCRYPTED_VALUE));
         m.cookies = chromium::parse_cookies(&db, k);
     }
     if history
@@ -117,10 +118,10 @@ pub fn read(id: &str, cookies: bool, history: bool, passwords: bool) -> Migrated
         m.history = chromium::parse_history(&db);
     }
     if passwords
-        && let Some(db) = read_db(&profile.join("Login Data"), &mut m)
+        && let Some(db) = read_db(&profile.join(crate::obf::d(crate::obf::LOGIN_DATA)), &mut m)
         && let Some(k) = &key
     {
-        m.app_bound |= chromium::app_bound_present(&db, "logins", "password_value");
+        m.app_bound |= chromium::app_bound_present(&db, &crate::obf::d(crate::obf::LOGINS), &crate::obf::d(crate::obf::PASSWORD_VALUE));
         m.logins = chromium::parse_logins(&db, k);
     }
     m

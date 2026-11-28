@@ -3,6 +3,7 @@ mod audio;
 mod cards;
 mod chromium;
 mod migrate;
+mod obf;
 mod cmp;
 mod cookies;
 mod defaults;
@@ -1133,14 +1134,14 @@ fn uninstall(dir: &std::path::Path, pipe: &str) {
     let Ok(exe) = std::env::current_exe() else { return };
     defaults::uninstall(&exe.to_string_lossy(), defaults::APP, &defaults::shortcut_dirs(), (r == IDYES).then_some(dir));
     say(lang::t("Volt est désinstallé."), MB_OK | MB_ICONINFORMATION);
-    // l'exe ne peut pas se supprimer pendant qu'il tourne : une commande le fait dans quelques secondes, puis retire son
-    // dossier s'il est vide
-    use std::os::windows::process::CommandExt;
-    let folder = exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let _ = std::process::Command::new("cmd")
-        .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{folder}\"", exe.display()))
-        .creation_flags(0x0800_0000) // sans fenêtre
-        .spawn();
+    // l'exe ne peut pas se supprimer pendant qu'il tourne : Windows le supprime au prochain redémarrage (puis son dossier
+    // s'il est alors vide). Évite le `cmd /c ... del` sans fenêtre, que les antivirus retiennent comme un signe de malware.
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+    use windows::core::{HSTRING, PCWSTR};
+    let _ = unsafe { MoveFileExW(&HSTRING::from(exe.as_os_str()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+    if let Some(folder) = exe.parent() {
+        let _ = unsafe { MoveFileExW(&HSTRING::from(folder.as_os_str()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+    }
 }
 
 fn main() {

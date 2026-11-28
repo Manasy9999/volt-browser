@@ -23,7 +23,7 @@ fn profiles() -> Vec<(String, &'static str, String, PathBuf)> {
     for (key, name, env, sub) in BROWSERS {
         let Some(root) = std::env::var_os(env).map(|d| PathBuf::from(d).join(sub)) else { continue };
         // noms affichés des profils (Local State) ; à défaut, le nom du dossier
-        let state: Value = std::fs::read(root.join("Local State")).ok().and_then(|b| crate::parse_json(&b)).unwrap_or_default();
+        let state: Value = std::fs::read(root.join(crate::obf::d(crate::obf::LOCAL_STATE))).ok().and_then(|b| crate::parse_json(&b)).unwrap_or_default();
         let mut dirs: Vec<String> = std::fs::read_dir(&root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|d| d == "Default" || d.starts_with("Profile ")).collect();
         dirs.sort();
         dirs.insert(0, String::new()); // anciens Opera : favoris à la racine

