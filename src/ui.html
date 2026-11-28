@@ -1195,7 +1195,7 @@ body.drawer #toast.dl{max-width:300px}
     </section>
     <section id="s-migrate" data-cat>
       <h2>Migration depuis un autre navigateur</h2>
-      <div class="row"><div><b>Reprenez vos données</b><small>Cookies (pour rester connecté à vos sites), favoris, mots de passe et historique, depuis un navigateur installé sur ce PC. <b>Fermez-le d'abord</b>, sinon ses fichiers sont verrouillés. Tout reste sur votre PC.</small></div></div>
+      <div class="row"><div><b>Reprenez vos données</b><small>Cookies (pour rester connecté à vos sites), favoris et historique, depuis un navigateur installé sur ce PC. <b>Fermez-le d'abord</b>, sinon ses fichiers sont verrouillés. Tout reste sur votre PC. Pour les mots de passe, exportez-les en CSV depuis l'autre navigateur, puis « Importer (.csv) » dans Mots de passe.</small></div></div>
       <div id="migratelist"></div>
     </section>
     <section id="s-exts" data-cat>
@@ -2312,7 +2312,7 @@ function renderBrowsers(list){
 // réponse de Volt à un import : nombre ajouté, null en cas d'échec (le bouton revient)
 function imported(id,n){if(n!=null){IMP[id]=n;$("#hvolty").classList.add("wink")}renderBrowsers(BR)}
 // ===== page Migration : reprendre les données d'un autre navigateur Chromium =====
-const MIGTYPES=[["cookies",T("Rester connecté (cookies)")],["favorites",T("Favoris")],["passwords",T("Mots de passe")],["history",T("Historique")]];
+const MIGTYPES=[["cookies",T("Rester connecté (cookies)")],["favorites",T("Favoris")],["history",T("Historique")]];
 let MIGPEND=null;
 function migrateList(list){
   const box=$("#migratelist");
@@ -2338,7 +2338,7 @@ function migrateList(list){
     r.append(head,opts,act);return r;
   }));
 }
-// réponse de Volt : {counts:{cookies,favorites,passwords,history}, locked, appbound}
+// réponse de Volt : {counts:{cookies,favorites,history}, locked, appbound}
 function migrateDone(o){
   if(!MIGPEND)return;
   const {bt,st}=MIGPEND;MIGPEND=null;bt.disabled=false;bt.textContent=T("Importer");
@@ -2346,7 +2346,6 @@ function migrateDone(o){
   const c=o.counts||{},parts=[];
   if("cookies"in c)parts.push(T("{n} cookie|{n} cookies",{n:c.cookies}));
   if("favorites"in c)parts.push(T("{n} favori|{n} favoris",{n:c.favorites}));
-  if("passwords"in c)parts.push(T("{n} mot de passe|{n} mots de passe",{n:c.passwords}));
   if("history"in c)parts.push(T("{n} page|{n} pages",{n:c.history}));
   // après l'import des cookies, les sites déjà ouverts ne les prennent qu'au rechargement
   const reload=c.cookies>0?" · "+T("Rechargez vos sites (ou rouvrez-les) pour être connecté."):"";
@@ -2363,7 +2362,7 @@ const CATS=[["gamer",T("Jeu et performances"),T("Laisser la RAM et le processeur
   ["look",T("Apparence"),T("Thème, couleur, mode sombre, Volty"),'<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>'],
   ["priv",T("Confidentialité"),T("Pubs, traqueurs, données"),'<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>'],
   ["exts",T("Extensions"),"Chrome Web Store, Volt Store",'<path d="M9 3h6v4h4v6h-4v4H9v-4H5V7h4z"/>'],
-  ["migrate",T("Migration"),T("Reprendre cookies, favoris, mots de passe et historique"),'<path d="M4 12h12M12 6l6 6-6 6M20 4v16"/>'],
+  ["migrate",T("Migration"),T("Reprendre cookies, favoris et historique"),'<path d="M4 12h12M12 6l6 6-6 6M20 4v16"/>'],
   ["keys",T("Raccourcis clavier"),T("Tout faire sans la souris"),'<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>']];
 const QUICK=[["game_mode",T("Mode Jeu"),T("La RAM va d'abord à vos jeux"),CATS[0][3]],["adblock",T("Bloqueur de pubs"),T("Pages plus légères et plus rapides"),CATS[3][3]],
   ["night",T("Mode nuit"),T("Assombrit les sites clairs (au redémarrage)"),'<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/>'],["favbar",T("Barre de favoris"),T("Sous la barre d'adresse"),'<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>']];

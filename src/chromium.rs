@@ -491,22 +491,6 @@ pub fn app_bound_present(db: &[u8], table: &str, col: &str) -> bool {
     read_table(db, table).is_some_and(|t| t.rows.iter().any(|r| t.get(r, col).blob().starts_with(b"v20")))
 }
 
-/// Identifiants (site, utilisateur, mot de passe) d'un fichier « Login Data », déchiffrés. Les entrées sans mot de
-/// passe lisible (app-bound) sont ignorées.
-pub fn parse_logins(db: &[u8], key: &[u8]) -> Vec<(String, String, String)> {
-    let Some(t) = read_table(db, &crate::obf::d(crate::obf::LOGINS)) else { return vec![] };
-    let mut out = vec![];
-    for r in &t.rows {
-        let origin = t.get(r, &crate::obf::d(crate::obf::ORIGIN_URL)).text();
-        let user = t.get(r, &crate::obf::d(crate::obf::USERNAME_VALUE)).text();
-        let Some(pass) = decrypt(t.get(r, &crate::obf::d(crate::obf::PASSWORD_VALUE)).blob(), key).filter(|p| !p.is_empty()) else { continue };
-        if origin.starts_with("http") {
-            out.push((origin.to_string(), user.to_string(), String::from_utf8_lossy(&pass).into_owned()));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,10 +557,6 @@ mod tests {
         let hist = parse_history(&std::fs::read(dir.join("Default/History")).unwrap());
         assert!(hist.iter().any(|(u, t, n, at)| u == "https://exemple.fr/page" && t == "Une page" && *n == 7 && *at > 1_700_000_000.0));
         assert!(!hist.iter().any(|(u, ..)| u.starts_with("chrome://")), "les adresses internes sont écartées");
-
-        let logins = parse_logins(&std::fs::read(dir.join("Default/Login Data")).unwrap(), &key);
-        assert!(logins.contains(&("https://site.fr/login".into(), "jean".into(), "motdepasse!é".into())));
-        assert!(!logins.iter().any(|(o, ..)| o.contains("appbound")), "mot de passe v20 ignoré");
     }
 
     fn hex(b: &[u8]) -> String {

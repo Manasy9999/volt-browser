@@ -2781,12 +2781,13 @@ fn main() {
                                 let _ = ui.evaluate_script(&format!("migrateList({})", migrate::sources()));
                                 return;
                             }
-                            // reprise depuis un autre navigateur : cookies, favoris, mots de passe, historique (au choix)
+                            // reprise depuis un autre navigateur : cookies, favoris, historique (au choix). Les mots de
+                            // passe, eux, se reprennent par un fichier CSV (gestionnaire de mots de passe).
                             "migrate" => {
                                 let id = str_of("id");
                                 let has = |k: &str| v["what"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(k)));
-                                let (do_c, do_h, do_p, do_f) = (has("cookies"), has("history"), has("passwords"), has("favorites"));
-                                let data = migrate::read(&id, do_c, do_h, do_p);
+                                let (do_c, do_h, do_f) = (has("cookies"), has("history"), has("favorites"));
+                                let data = migrate::read(&id, do_c, do_h);
                                 let mut counts = serde_json::Map::new();
                                 if do_c {
                                     counts.insert("cookies".into(), json!(cookies::import(&ui, &data.cookies)));
@@ -2795,16 +2796,6 @@ fn main() {
                                     let n = import::import(&id, &mut s.favs, &mut s.folders).unwrap_or(0);
                                     save(&s, &cfg_path);
                                     counts.insert("favorites".into(), json!(n));
-                                }
-                                if do_p {
-                                    let entries: Vec<_> = data
-                                        .logins
-                                        .into_iter()
-                                        .filter_map(|(o, u, p)| vault::origin_of(&o).map(|o| vault::Entry { origin: o, username: u, password: p, note: String::new() }))
-                                        .collect();
-                                    let n = vault::merge(&mut vault, entries);
-                                    vault::save(&vault_path, &vault);
-                                    counts.insert("passwords".into(), json!(n));
                                 }
                                 if do_h {
                                     let mut h = data.history;

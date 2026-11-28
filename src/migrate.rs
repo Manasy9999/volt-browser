@@ -1,7 +1,8 @@
 // Migration depuis un autre navigateur Chromium : découverte des profils et lecture de leurs données (cookies,
-// historique, mots de passe) via `chromium`. Les favoris passent par `import` (déjà en place). L'application des
-// données (injection des cookies, écriture du coffre, ajout à l'historique) se fait dans la boucle principale, qui a
-// la vue et l'état sous la main.
+// historique) via `chromium`. Les favoris passent par `import` (déjà en place). Les mots de passe ne sont pas lus dans
+// les autres navigateurs : on les reprend par un fichier CSV (gestionnaire de mots de passe, `vault`). L'application
+// des données (injection des cookies, ajout à l'historique) se fait dans la boucle principale, qui a la vue et l'état
+// sous la main.
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -49,21 +50,20 @@ fn locate(id: &str) -> Option<(&'static str, PathBuf, String)> {
     Some((name, root, d.to_string()))
 }
 
-/// Profils trouvés et ce qu'on peut en tirer : [{id, browser, profile, cookies, history, passwords, favorites}].
+/// Profils trouvés et ce qu'on peut en tirer : [{id, browser, profile, cookies, history, favorites}].
 pub fn sources() -> Value {
     let mut out = vec![];
     for (key, name, root) in browsers() {
         let Some(root) = Some(root).filter(|r| r.exists()) else { continue };
         let state: Value = std::fs::read(root.join(crate::obf::d(crate::obf::LOCAL_STATE))).ok().and_then(|b| crate::parse_json(&b)).unwrap_or_default();
-        let has_key = state[crate::obf::d(crate::obf::OS_CRYPT).as_str()][crate::obf::d(crate::obf::ENCRYPTED_KEY).as_str()].is_string(); // clé nécessaire pour cookies et mots de passe
+        let has_key = state[crate::obf::d(crate::obf::OS_CRYPT).as_str()][crate::obf::d(crate::obf::ENCRYPTED_KEY).as_str()].is_string(); // clé nécessaire pour les cookies
         let mut seen = std::collections::HashSet::new();
         for d in profile_dirs(&root) {
             let profile = root.join(&d);
             let cookies = has_key && cookies_file(&profile).is_some();
             let history = profile.join("History").is_file();
-            let passwords = has_key && profile.join(crate::obf::d(crate::obf::LOGIN_DATA)).is_file();
             let favorites = profile.join("Bookmarks").is_file();
-            if !(cookies || history || passwords || favorites) {
+            if !(cookies || history || favorites) {
                 continue;
             }
             let id = format!("{key}/{d}");
@@ -71,7 +71,7 @@ pub fn sources() -> Value {
                 continue;
             }
             let shown = state["profile"]["info_cache"][&d]["name"].as_str().map_or(if d.is_empty() { "Default".into() } else { d.clone() }, String::from);
-            out.push(json!({"id": id, "browser": name, "profile": shown, "cookies": cookies, "history": history, "passwords": passwords, "favorites": favorites}));
+            out.push(json!({"id": id, "browser": name, "profile": shown, "cookies": cookies, "history": history, "favorites": favorites}));
         }
     }
     json!(out)
@@ -82,7 +82,6 @@ pub fn sources() -> Value {
 pub struct Migrated {
     pub cookies: Vec<Cookie>,
     pub history: Vec<(String, String, i64, f64)>,  // adresse, titre, visites, heure unix
-    pub logins: Vec<(String, String, String)>,     // site, utilisateur, mot de passe
     pub locked: bool,   // un fichier demandé n'a pas pu être lu : navigateur source ouvert ?
     pub app_bound: bool, // des valeurs « app-bound » (Chrome récent) ont été ignorées
 }
@@ -99,11 +98,11 @@ fn read_db(f: &Path, m: &mut Migrated) -> Option<Vec<u8>> {
 }
 
 /// Lit les données demandées d'un profil. Ne touche à rien dans Volt : l'appelant applique.
-pub fn read(id: &str, cookies: bool, history: bool, passwords: bool) -> Migrated {
+pub fn read(id: &str, cookies: bool, history: bool) -> Migrated {
     let mut m = Migrated::default();
     let Some((_, root, d)) = locate(id) else { return m };
     let profile = root.join(&d);
-    let key = (cookies || passwords).then(|| std::fs::read(root.join(crate::obf::d(crate::obf::LOCAL_STATE))).ok().and_then(|b| chromium::master_key(&b))).flatten();
+    let key = cookies.then(|| std::fs::read(root.join(crate::obf::d(crate::obf::LOCAL_STATE))).ok().and_then(|b| chromium::master_key(&b))).flatten();
     if cookies
         && let Some(f) = cookies_file(&profile)
         && let Some(db) = read_db(&f, &mut m)
@@ -116,13 +115,6 @@ pub fn read(id: &str, cookies: bool, history: bool, passwords: bool) -> Migrated
         && let Some(db) = read_db(&profile.join("History"), &mut m)
     {
         m.history = chromium::parse_history(&db);
-    }
-    if passwords
-        && let Some(db) = read_db(&profile.join(crate::obf::d(crate::obf::LOGIN_DATA)), &mut m)
-        && let Some(k) = &key
-    {
-        m.app_bound |= chromium::app_bound_present(&db, &crate::obf::d(crate::obf::LOGINS), &crate::obf::d(crate::obf::PASSWORD_VALUE));
-        m.logins = chromium::parse_logins(&db, k);
     }
     m
 }

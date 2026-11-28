@@ -103,7 +103,7 @@ Autres mesures sur la même machine :
 
 **Favoris et historique**
 - Barre de favoris en trois styles, dossiers qui s'ouvrent dans la barre ou en menu avec l'icône de chaque site, et page de favoris en tuiles.
-- Page Migration dans les réglages : reprenez cookies, favoris, mots de passe et historique de Chrome, Edge, Brave, Vivaldi, Opera, Opera GX et Chromium. Chrome et Edge récents verrouillent leurs cookies et mots de passe pour eux seuls (chiffrement lié à l'application) : ceux-là ne sont pas repris. Import ou export des favoris au format HTML commun à tous les navigateurs (Firefox compris).
+- Page Migration dans les réglages : reprenez cookies, favoris et historique de Chrome, Edge, Brave, Vivaldi, Opera, Opera GX et Chromium. Chrome et Edge récents verrouillent leurs cookies pour eux seuls (chiffrement lié à l'application) : ceux-là ne sont pas repris. Les mots de passe se reprennent par un fichier CSV exporté depuis l'autre navigateur, dans le gestionnaire de mots de passe. Import ou export des favoris au format HTML commun à tous les navigateurs (Firefox compris).
 - Rangement automatique des favoris par catégorie (jeux compris), calculé sur votre machine ; rien n'est envoyé.
 - Panneau latéral d'historique classé par jour, avec suppression des cookies par site.
 

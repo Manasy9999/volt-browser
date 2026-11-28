@@ -103,7 +103,7 @@ Other measurements on the same machine:
 
 **Bookmarks and history**
 - Bookmarks bar in three styles, folders that open in the bar or as a menu with each site's icon, and a bookmarks page laid out as tiles.
-- Migration page in the settings: bring cookies, bookmarks, passwords and history over from Chrome, Edge, Brave, Vivaldi, Opera, Opera GX and Chromium. Recent Chrome and Edge lock their cookies and passwords to themselves (app-bound encryption): those are skipped. Import or export bookmarks in the HTML format every browser shares (Firefox included).
+- Migration page in the settings: bring cookies, bookmarks and history over from Chrome, Edge, Brave, Vivaldi, Opera, Opera GX and Chromium. Recent Chrome and Edge lock their cookies to themselves (app-bound encryption): those are skipped. Passwords come over through a CSV file exported from the other browser, in the password manager. Import or export bookmarks in the HTML format every browser shares (Firefox included).
 - Automatic sorting of bookmarks into categories (games included), computed on your machine; nothing is sent anywhere.
 - Side panel with history grouped by day, and per-site cookie deletion.
 
