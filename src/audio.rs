@@ -11,7 +11,7 @@ use webview2_com::{
     Microsoft::Web::WebView2::Win32::{ICoreWebView2_8, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_28, ICoreWebView2Environment15},
     take_pwstr,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_CONTROL, VK_F11, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F11, VK_SHIFT};
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
 
@@ -49,9 +49,10 @@ pub fn watch_fullscreen(wv: &WebView, f: impl Fn(bool) + 'static) {
 }
 
 /// Ctrl ou Maj enfoncé : Ctrl+F11 et Maj+F11 restent aux pages (nouvelle feuille de Sheets, « Step Out » de VS Code web).
-/// État partagé avec le fil du moteur (entrées attachées) ; l'état physique en plus, au cas où.
+/// État au moment de la touche, partagé avec le fil du moteur (entrées attachées). Pas l'état physique
+/// (GetAsyncKeyState) : il voit aussi les touches tenues dans une autre appli, un jeu par exemple, et F11 serait ignoré.
 pub fn ctrl_or_shift() -> bool {
-    [VK_CONTROL, VK_SHIFT].iter().any(|k| unsafe { GetKeyState(i32::from(k.0)) < 0 || GetAsyncKeyState(i32::from(k.0)) < 0 })
+    [VK_CONTROL, VK_SHIFT].iter().any(|k| unsafe { GetKeyState(i32::from(k.0)) } < 0)
 }
 
 /// F11 seul dans cette vue : `f()`. Pris par le moteur avant la page, il marche quel que soit le cadre qui a le clavier
