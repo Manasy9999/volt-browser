@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-volt'; style-src 'unsafe-inline'; img-src https: data:">
+<meta name="color-scheme" content="dark">
+<style>
+/* Volet IA. Page de confiance : elle n'insère jamais de HTML venu de Volt, d'un modèle ou d'un site (textContent et
+   nœuds seulement, CSP stricte). Les vues des sites sont posées par Volt au-dessus des .slot, d'où rien de déroulant. */
+:root{--a:#9b5cff;--bg:#0b0c10;--bg2:#13151c;--bg3:#1b1e28;--tx:#e8e9f0;--mu:#7d8296;--r:10px;--line:color-mix(in srgb,var(--mu) 22%,transparent)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden}
+/* fond plein sous le corps : le thème « verre » de Volt a un --bg2 presque transparent */
+html{background:var(--bg)}
+/* colonnes minmax(0,1fr) : un titre ou une ligne de code longs ne peuvent pas élargir la page au-delà du volet */
+body{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);padding-left:6px;color:var(--tx);font:13px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;
+  background:radial-gradient(120% 60% at 100% 0,color-mix(in srgb,var(--a) 13%,transparent),transparent 60%),var(--bg2)}
+button,select,textarea{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+button:disabled{opacity:.35;cursor:default}
+svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+[hidden]{display:none!important}
+/* poignée du bord gauche : 6 px que les vues des sites ne couvrent jamais (contenu décalé d'autant) */
+#grip{position:fixed;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;touch-action:none;z-index:2}
+#grip::after{content:"";position:absolute;right:0;top:0;bottom:0;width:1px;background:#000}
+#grip:hover::after,#grip.on::after{width:2px;background:var(--a)}
+/* annonces aux lecteurs d'écran (croix armée) : hors de l'écran, mais lues */
+#sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* en-tête : onglets de conversations puis boutons */
+#top{display:flex;align-items:flex-end;gap:6px;min-height:44px;padding:7px 8px 0 6px;border-bottom:1px solid var(--line)}
+#ctabs{flex:1;min-width:0;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.ct{flex:0 1 170px;min-width:44px;height:32px;display:flex;align-items:center;gap:7px;padding:0 6px 0 7px;border-radius:var(--r) var(--r) 0 0;color:var(--mu);position:relative}
+.ct:hover{color:var(--tx);background:color-mix(in srgb,var(--tx) 4%,transparent)}
+.ct.on,.ct.on2{color:var(--tx);background:var(--bg3)}
+.ct.on::after,.ct.on2::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:2px;background:var(--a)}
+.ct.on2::after{background:var(--mu)}
+.ct .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.ct .spin{margin:0 5px}
+.cx{width:16px;height:16px;border-radius:5px;display:grid;place-items:center;opacity:0;flex:none}
+/* aussi sur l'onglet qui a le clavier : Suppr y vaut un clic sur sa croix */
+.ct:hover .cx,.ct.on .cx,.ct:focus-visible .cx{opacity:.7}
+/* « .ct » devant : sinon « .ct:hover .cx », plus fort, la laisse à .7 ; la croix armée, écrite après, reste rouge */
+.ct .cx:hover{background:color-mix(in srgb,var(--tx) 12%,transparent);opacity:1}
+.cx svg{width:11px;height:11px}
+/* croix armée : un 2e geste effacerait l'échange d'Ollama (quit) ; visible même sans survol */
+.ct .cx.arm{opacity:1;color:#ff9b9b;background:color-mix(in srgb,#ff6b6b 22%,transparent)}
+.hb{display:flex;gap:2px;padding-bottom:5px}
+.ib{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--mu)}
+.ib:hover:not(:disabled){color:var(--tx);background:color-mix(in srgb,var(--tx) 7%,transparent)}
+.ib.on{color:var(--a)}
+/* icône d'un fournisseur : favicon de son site, l'initiale en attendant ou à défaut */
+.ico{width:22px;height:22px;border-radius:7px;display:grid;place-items:center;flex:none;overflow:hidden;font:700 11px system-ui;color:var(--tx);background:color-mix(in srgb,var(--tx) 13%,transparent)}
+.ico img{width:16px;height:16px;display:block}
+.ico.md{width:30px;height:30px;border-radius:9px;font-size:13px}
+.ico.md img{width:20px;height:20px}
+.ico.lg{width:46px;height:46px;border-radius:13px;font-size:18px}
+.ico.lg img{width:28px;height:28px}
+.spin{width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--tx) 20%,transparent);border-top-color:var(--a);animation:sp .8s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+/* conversations montrées : une, ou deux l'une sous l'autre */
+#panes,#pick,#empty{grid-row:2;grid-column:1;min-height:0}
+#panes{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr)}
+#panes.split{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+.pane{min-height:0;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr)}
+.pane.chat{grid-template-rows:auto minmax(0,1fr) auto}
+.pane.refused{grid-template-rows:auto auto minmax(0,1fr)}
+.warn{margin:0 8px 6px;padding:7px 10px;border-radius:8px;background:color-mix(in srgb,var(--warn,#f5c542) 14%,transparent);color:var(--tx);font-size:12px;line-height:1.4;white-space:normal}
+.pane+.pane{border-top:1px solid var(--line)}
+.ph{display:flex;align-items:center;gap:8px;min-width:0;padding:7px 8px 7px 12px;font-size:12px;color:var(--mu);white-space:nowrap}
+.ph b{color:var(--tx);font-weight:600;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ph .host{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ph .host::before{content:"· "}
+.sp{flex:1}
+.bt{flex:none;height:26px;display:flex;align-items:center;gap:6px;padding:0 9px;border-radius:7px;color:var(--mu)}
+.bt:hover{color:var(--tx);background:color-mix(in srgb,var(--tx) 7%,transparent)}
+.bt svg{width:14px;height:14px}
+.slot{min-height:0;display:grid;place-items:center;background:var(--bg)}
+/* tchat Ollama */
+.pv{min-height:0;overflow:auto;padding:6px 12px 12px;display:flex;flex-direction:column;gap:10px;user-select:text}
+.m{max-width:90%;padding:9px 12px;border-radius:calc(var(--r) + 3px);line-height:1.5;overflow-wrap:anywhere}
+.m.u{align-self:flex-end;white-space:pre-wrap;background:var(--a);color:#fff;border-bottom-right-radius:4px}
+.m.b{align-self:flex-start;background:var(--bg3);border-bottom-left-radius:4px}
+.md p,.md li{white-space:pre-wrap}
+.md>*+*{margin-top:8px}
+.md ul{padding-left:18px}
+.md code{font:12px ui-monospace,Consolas,monospace;padding:1px 4px;border-radius:4px;background:color-mix(in srgb,var(--tx) 10%,transparent)}
+.md pre{padding:8px 10px;border-radius:8px;background:var(--bg);overflow:auto}
+.md pre code{padding:0;background:none;line-height:1.5}
+.th{align-self:flex-start;max-width:90%;color:var(--mu);font-size:12px}
+.th summary{cursor:pointer;width:max-content}
+.th div{margin-top:6px;padding-left:10px;border-left:2px solid var(--line);white-space:pre-wrap;line-height:1.45}
+.note{margin:auto 0;color:var(--mu);font-size:12px;line-height:1.45;text-align:center}
+.err{align-self:flex-start;color:#ff9b9b;font-size:12px}
+.state{display:grid;gap:10px;justify-items:center;padding:10px 8px;color:var(--mu);font-size:12px;line-height:1.45;text-align:center}
+.wait{display:flex;align-items:center;gap:8px}
+.row{display:flex;gap:8px}
+.btn{height:32px;border-radius:var(--r);padding:0 13px;background:var(--a);color:#fff;font-weight:600}
+.btn:hover{filter:brightness(1.12)}
+.btn.g{background:var(--bg);color:var(--tx);border:1px solid var(--line)}
+.compose{margin:0 10px 10px;border:1px solid var(--line);border-radius:calc(var(--r) + 3px);background:var(--bg);padding:8px;display:grid;gap:6px}
+.compose:focus-within{border-color:color-mix(in srgb,var(--a) 55%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 14%,transparent)}
+textarea{width:100%;resize:none;field-sizing:content;min-height:40px;max-height:160px;border:0;background:none;outline:0;padding:2px 4px;line-height:1.45;user-select:text}
+.tools{display:flex;align-items:center;gap:8px;min-width:0;color:var(--mu);font-size:11.5px}
+.tools select{min-width:0;max-width:62%;height:24px;border:0;border-radius:6px;background:none;color:var(--mu)}
+.tools select:hover{color:var(--tx)}
+.think{display:flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer}
+.think input{margin:0;accent-color:var(--a)}
+.send{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--a);color:#fff;flex:none}
+.send.stop{background:color-mix(in srgb,#ff6b6b 22%,var(--bg3));color:#ff9b9b}
+/* page de choix d'un fournisseur (« + ») et volet vide */
+#pick{overflow:auto;padding:12px 12px 16px;display:flex;flex-direction:column;gap:10px}
+.pkh{display:flex;align-items:center;justify-content:space-between;font-size:14px}
+#pick h4{margin-top:4px;font:600 10.5px system-ui;letter-spacing:.07em;text-transform:uppercase;color:var(--mu)}
+.pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px}
+.pt{min-width:0;display:grid;justify-items:center;gap:5px;padding:10px 4px 8px;border-radius:var(--r);font-size:11.5px;text-align:center}
+.pt:hover{background:color-mix(in srgb,var(--tx) 6%,transparent)}
+.pt span,.pt small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pt small{color:var(--mu);font-size:10px}
+#empty{display:grid;align-content:center;justify-items:center;gap:10px;padding:20px;text-align:center}
+#empty .ico{background:linear-gradient(135deg,var(--a),color-mix(in srgb,var(--a) 50%,#4dabf7));color:#fff}
+#empty p{max-width:280px;color:var(--mu);font-size:12px;line-height:1.45}
+</style>
+</head>
+<body>
+<div id="grip"></div>
+<p id="sr" aria-live="polite"></p>
+<header id="top">
+  <div id="ctabs"></div>
+  <div class="hb">
+    <button class="ib" id="splitb" title="Deux à la fois"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16"/></svg></button>
+    <button class="ib" id="wideb" title="Élargir le volet"><svg viewBox="0 0 24 24"><path d="M15 4h5v5M9 20H4v-5M20 4l-7 7M4 20l7-7"/></svg></button>
+    <button class="ib" id="newb" title="Nouvelle conversation"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="ib" id="closeb" title="Fermer le volet"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+</header>
+<main id="panes"></main>
+<section id="pick" hidden>
+  <div class="pkh"><b>Nouvelle conversation</b><button class="ib" id="pickx" title="Fermer (Échap)"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <h4>Discuter</h4>
+  <div class="pg" id="g0"></div>
+  <h4>Local et code en ligne</h4>
+  <div class="pg" id="g1"></div>
+</section>
+<section id="empty" hidden>
+  <span class="ico lg">✦</span>
+  <b>Aucune conversation ouverte</b>
+  <p>Le + ouvre Claude, ChatGPT, Gemini, Ollama et les autres. Les sites gardent les connexions de vos onglets.</p>
+  <button class="btn" id="emptyb">Nouvelle conversation</button>
+</section>
+<script nonce="volt">
+const $=q=>document.querySelector(q), $$=q=>[...document.querySelectorAll(q)];
+const send=o=>window.ipc.postMessage(JSON.stringify(o));
+// ===== langue : comme ui.html, le Rust remplace la ligne LANG (lang::ui) ; laissée telle quelle : français =====
+const LANG={code:"fr",dict:{},list:[],go:""};
+// dates et nombres : la variante régionale du moteur si elle est de cette langue (en-GB : 14:30, en-US : 2:30 PM)
+const LOC=navigator.language.startsWith(LANG.code)?navigator.language:LANG.code;
+// catégories de pluriel de la langue, dans l'ordre où un dictionnaire écrit ses formes (anglais : one|other)
+const PR=new Intl.PluralRules(LANG.code),PC=["zero","one","two","few","many","other"].filter(c=>PR.resolvedOptions().pluralCategories.includes(c));
+// T("texte") : sa traduction, ou le texte lui-même si elle manque. T("… {x} …",{x}) : {x} remplacé par a.x.
+// T("un|plusieurs",{n}) : accordé selon n (français : pluriel au-delà de 1 ; traduction : une forme par catégorie de PC).
+// Tout texte visible écrit dans ce script passe par T (test every_text_is_translated, src/lang.rs).
+function T(s,a){
+  const d=LANG.dict[s];let r=d??s;
+  if(a&&a.n!=null){const f=r.split("|");r=f[d==null?+(a.n>1):PC.indexOf(PR.select(a.n))]??f[f.length-1]}
+  return a?r.replace(/\{(\w+)\}/g,(m,k)=>a[k]??m):r;
+}
+document.documentElement.lang=LANG.code;
+// HTML écrit en français plus haut : textes et infobulles traduits ici, avant tout contenu venu de Volt
+if(LANG.code!=="fr"){
+  for(const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);w.nextNode();){const n=w.currentNode,x=n.nodeValue.trim();if(x&&n.parentNode.tagName!=="SCRIPT")n.nodeValue=n.nodeValue.replace(x,()=>T(x))}
+  for(const a of["title","placeholder","aria-label"])$$(`[${a}]`).forEach(e=>e.setAttribute(a,T(e.getAttribute(a))));
+}
+const OLLAMA="ollama";
+const NS="http://www.w3.org/2000/svg",X="M18 6 6 18M6 6l12 12",SEND="M5 12h14M13 6l6 6-6 6",STOP="M7 7h10v10H7z",EXT="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5";
+// élément : les textes donnés deviennent des nœuds de texte, jamais du HTML
+const h=(t,c,...k)=>{const e=document.createElement(t);if(c)e.className=c;e.append(...k.filter(x=>x!=null));return e};
+const svg=d=>{const s=document.createElementNS(NS,"svg"),p=document.createElementNS(NS,"path");s.setAttribute("viewBox","0 0 24 24");p.setAttribute("d",d);s.append(p);return s};
+
+// S : dernier état envoyé par Volt (render) ; PICK : page de choix ouverte ; M : modèles d'Ollama, null tant qu'inconnus ;
+// lastOl : conversations Ollama affichées au dernier dessin hors page de choix ; armed : conversation dont la croix est
+// armée (0 : aucune), armT : son minuteur, armAt : l'heure du geste qui l'a armée (e.timeStamp)
+let S={convs:[],providers:[],msgs:{}},PICK=false,M=null,asked=false,lastAct=0,lastSlots="",lastOl=[],armed=0,armT=0,armAt=0;
+// état local de chaque conversation, jamais enregistré : texte tapé, modèle et case choisis, défilement, réponse en cours
+// (live), réflexions par rang de message (th) et celles qui sont dépliées (open), erreur de la dernière réponse
+const UL={},LIVE=new Map(),ICO=new Map();
+const U=id=>UL[id]||(UL[id]={th:{},open:new Set()});
+const prov=k=>S.providers.find(p=>p.key===k)||{key:k,name:k,url:"",group:0};
+const conv=id=>S.convs.find(c=>c.id===id);
+const hostOf=u=>{try{return new URL(u).host.replace(/^www\./,"")}catch{return""}};
+const shown=()=>[S.active,S.split?S.second:0].map(conv).filter(Boolean);
+const busy=c=>c.busy||!!(U(c.id).live&&!U(c.id).live.done);
+// taille d'un modèle en Go décimaux, comme `ollama list`
+const size=v=>v>=1e9?T("{x} Go",{x:(v/1e9).toLocaleString(LOC,{maximumFractionDigits:1})}):T("{x} Mo",{x:Math.max(1,Math.round(v/1e6)).toLocaleString(LOC)});
+// modèle choisi, sinon le plus petit installé : une première question ne doit pas charger un modèle de 40 Go
+function model(c){const l=M&&!M.err?M.list:[],w=U(c.id).m||c.model;return l.find(x=>x.name===w)||l.reduce((a,x)=>!a||x.size<a.size?x:a,null)}
+
+// icône d'un fournisseur : favicon de son origine, posé une fois chargé (jamais d'image cassée) ; l'initiale sinon
+function ico(p,sz){
+  const e=h("span","ico"+(sz?" "+sz:""),(p.name||"?").slice(0,1));
+  let o="";try{o=new URL(p.url).origin}catch{}
+  if(!o.startsWith("https:"))return e;
+  e.dataset.o=o;
+  const img=ICO.get(o); // absent : jamais demandé ; null : en cours ; false : pas d'icône
+  if(img)e.replaceChildren(img.cloneNode());
+  else if(img===undefined){
+    const i=new Image();ICO.set(o,null);
+    i.addEventListener("load",()=>{ICO.set(o,i);for(const x of $$(".ico"))if(x.dataset.o===o)x.replaceChildren(i.cloneNode())});
+    i.addEventListener("error",()=>ICO.set(o,false));
+    i.src=o+"/favicon.ico";
+  }
+  return e;
+}
+
+// Markdown minimal construit en nœuds, jamais en HTML : blocs ```, `code`, **gras**, listes « - », paragraphes
+const inline=s=>s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((x,i)=>i%2?(x.startsWith("`")?h("code","",x.slice(1,-1)):h("b","",x.slice(2,-2))):x);
+function md(text){
+  const f=document.createDocumentFragment();let code=null,list=null,para=[];
+  const flush=()=>{if(para.length)f.append(h("p","",...inline(para.join("\n"))));para=[]};
+  const shut=()=>{if(code)code.e.textContent=code.l.join("\n");code=null};
+  for(const line of text.split("\n")){
+    const fence=/^\s*```/.test(line);
+    if(code){if(fence)shut();else code.l.push(line);continue}
+    if(fence){flush();list=null;code={e:h("code"),l:[]};f.append(h("pre","",code.e));continue}
+    const li=/^\s*[-*]\s+(.*)/.exec(line);
+    if(li){flush();if(!list)f.append(list=h("ul"));list.append(h("li","",...inline(li[1])));continue}
+    list=null;
+    if(line.trim())para.push(line);else flush();
+  }
+  shut();flush(); // réponse encore en cours : bloc de code pas encore fermé
+  return f;
+}
+
+// fermer une conversation Ollama efface son échange pour de bon (Volt réécrit ai.json aussitôt) : au 1er geste, sa
+// croix s'arme 3 s ; un 2e geste pendant ce temps la ferme, s'il vient 0,5 s au moins après le 1er et n'est pas un clic
+// que Windows compte double (e.detail, même avec un double-clic réglé lent) : un double-clic arme seulement. Gestes
+// datés quand ils sont faits (e.timeStamp, horloge de performance.now), pas quand la page les traite : un gros render()
+// entre deux clics ne les espace pas. Un site, ou une conversation Ollama vide, se ferme tout de suite
+function quit(c,e){
+  if(armed===c.id&&(e.detail>1||e.timeStamp-armAt<500))return;
+  clearTimeout(armT);
+  if(c.p===OLLAMA&&c.said&&armed!==c.id){arm(c.id);armAt=e.timeStamp;armT=setTimeout(()=>arm(0),3000);return}
+  arm(0);send({cmd:"close",id:c.id});
+}
+// croix armée ou non, posée sur les onglets dessinés sans les redessiner : le clavier reste sur l'onglet. #sr annonce
+// l'armement : un lecteur d'écran ne dit pas qu'une infobulle change
+const mark=(x,on)=>{x.classList.toggle("arm",on);x.title=on?T("Encore une fois pour effacer l'échange"):T("Fermer")};
+function arm(id){armed=id;for(const b of $$(".ct"))mark(b.lastChild,+b.dataset.id===id);$("#sr").textContent=id?T("Encore une fois pour effacer l'échange"):""}
+function tab(c){
+  const p=prov(c.p),b=h("button","ct"+(c.id===S.active?" on":S.split&&c.id===S.second?" on2":""),busy(c)?h("span","spin"):ico(p),h("span","tt",c.title||p.name),h("span","cx",svg(X)));
+  b.title=c.title||p.name;b.dataset.id=c.id;mark(b.lastChild,c.id===armed);
+  // la croix au clavier : Suppr sur l'onglet qui a le clavier ; maintenue, elle ne compte qu'une fois (le 2e geste du
+  // garde-fou doit être voulu)
+  b.setAttribute("aria-keyshortcuts","Delete");
+  b.addEventListener("keydown",e=>{if(e.key==="Delete"&&!e.repeat)quit(c,e)});
+  b.addEventListener("click",e=>{
+    if(e.target.closest(".cx"))return quit(c,e);
+    // « show » d'abord : redessinée avant, la page rendrait à Volt l'emplacement de l'ancienne conversation, dont la vue
+    // de site réapparaîtrait un instant
+    send({cmd:"show",id:c.id});
+    if(PICK){PICK=false;draw()}
+  });
+  return b;
+}
+function head(c,p,...more){
+  return h("header","ph",ico(p),h("b","",c.title||p.name),h("span","host",c.p===OLLAMA?T("sur ce PC"):hostOf(c.url||p.url)),h("span","sp"),...more);
+}
+// conversation de site : Volt pose la vue du site sur .slot ; l'icône ne se voit que pendant sa création
+function site(c,p){
+  const t=h("button","bt",svg(EXT),T("Ouvrir dans un onglet"));
+  t.addEventListener("click",()=>send({cmd:"tab",id:c.id}));
+  const s=h("div","slot",ico(p,"lg"));s.dataset.id=c.id;
+  // Google a refusé la connexion (navigateur intégré) : l'explication passe au-dessus de la vue du site, qui descend d'autant.
+  // Gemini n'accepte que les comptes Google : aucune autre connexion à proposer
+  const why=c.p==="gemini"?T("Google refuse la connexion dans un navigateur intégré : Gemini demande un compte Google et ne peut pas s'ouvrir ici."):T("Google refuse la connexion dans un navigateur intégré : connectez-vous par e-mail, Microsoft ou Apple.");
+  const warn=c.refused?h("p","warn",why):null;
+  return h("section","pane"+(c.refused?" refused":""),head(c,p,t),warn,s);
+}
+function thought(u,i,text){
+  const d=h("details","th",h("summary","",T("Réflexion")),h("div","",text));
+  d.open=u.open.has(i);
+  d.addEventListener("toggle",()=>d.open?u.open.add(i):u.open.delete(i));
+  return d;
+}
+function msg(u,m,i){
+  if(m.role==="user")return [h("div","m u",m.content)];
+  // réponse vide (arrêtée ou en erreur avant le premier morceau : Volt la garde) : pas de bulle vide
+  return [u.th[i]?thought(u,i,u.th[i]):null,m.content?h("div","m b md",md(m.content)):null].filter(Boolean);
+}
+// réponse en cours : ses éléments sont gardés pour que chunk() les remplisse sans tout redessiner
+function live(id,u,l){const e={th:thought(u,l.at,""),body:h("div","m b md")};LIVE.set(id,e);fill(e,l);return [e.th,e.body]}
+function fill(e,l){
+  e.th.hidden=!l.thinking;e.th.lastChild.textContent=l.thinking;
+  e.body.hidden=l.done&&!l.content;
+  e.body.replaceChildren(l.content?md(l.content):h("span","spin"));
+}
+// Ollama qui démarre, en erreur, absent ou sans modèle de tchat
+function state(){
+  if(!M)return h("div","state",h("p","wait",h("span","spin"),T("Démarrage d'Ollama…")));
+  if(!M.err&&M.list.length)return null;
+  const again=h("button","btn g",T("Réessayer")),row=h("div","row",again);
+  again.addEventListener("click",()=>{M=null;draw()});
+  if(M.missing){const g=h("button","btn",T("Installer Ollama"));g.addEventListener("click",()=>send({cmd:"get_ollama"}));row.prepend(g)}
+  const why=M.err||(M.missing?T("Ollama n'est pas installé sur ce PC"):T("Aucun modèle de tchat dans Ollama : installez-en un, par exemple avec « ollama pull qwen3.5:4b » dans un terminal."));
+  return h("div","state",h("p","",why),row);
+}
+function compose(c,p){
+  const u=U(c.id),list=M&&!M.err?M.list:[],m=model(c),b=busy(c),ta=h("textarea");
+  ta.dataset.id=c.id;ta.value=u.draft||"";ta.placeholder=T("Écrire à {x}…",{x:p.name});
+  ta.maxLength=100000; // ai::ASK_MAX : ai::parse refuse une question plus longue, Volt ne répondrait pas, « Arrêter » resterait affiché
+  ta.addEventListener("input",()=>u.draft=ta.value);
+  ta.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();ask(c,ta)}});
+  const sel=h("select","",...list.map(x=>new Option(x.name+(x.size?" · "+size(x.size):""),x.name)));
+  sel.value=m?m.name:"";sel.hidden=!list.length;sel.setAttribute("aria-label",T("Modèle"));
+  const ck=h("input"),th=h("label","think",ck,T("Réfléchir"));
+  ck.type="checkbox";ck.checked=!!u.think;ck.addEventListener("change",()=>u.think=ck.checked);
+  th.title=T("Le modèle réfléchit avant de répondre : plus lent, souvent plus juste");th.hidden=!(m&&m.thinking);
+  sel.addEventListener("change",()=>{u.m=sel.value;const x=model(c);th.hidden=!(x&&x.thinking)});
+  const go=h("button","send"+(b?" stop":""),svg(b?STOP:SEND));
+  go.title=b?T("Arrêter"):T("Envoyer (Entrée)");go.disabled=!b&&!m;
+  go.addEventListener("click",()=>b?send({cmd:"stop",id:c.id}):ask(c,ta));
+  return h("div","compose",ta,h("div","tools",sel,th,h("span","sp"),go));
+}
+function chat(c,p){
+  const u=U(c.id),l=u.live,msgs=S.msgs[c.id]||[],v=h("div","pv");
+  v.dataset.id=c.id;
+  if(!msgs.length&&!l&&model(c))v.append(h("p","note",T("Ollama tourne sur ce PC : vos questions ne quittent pas votre machine.")));
+  // pendant une réponse, ce qui suit la question vient de live (Volt peut avoir rangé une réponse vide)
+  msgs.slice(0,l?Math.min(l.at,msgs.length):msgs.length).forEach((m,i)=>v.append(...msg(u,m,i)));
+  if(l){if(msgs.length<l.at&&l.ask)v.append(h("div","m u",l.ask));v.append(...live(c.id,u,l))}
+  if(u.err)v.append(h("p","err",u.err));
+  const st=state();
+  if(st)v.append(st);
+  return h("section","pane chat",head(c,p),v,compose(c,p));
+}
+function ask(c,ta){
+  const text=ta.value.trim(),m=model(c),u=U(c.id);
+  if(!text||!m||busy(c))return;
+  send({cmd:"send",id:c.id,text,m:m.name,think:m.thinking?!!u.think:undefined}); // think absent : modèle qui ne réfléchit pas
+  // la réponse prendra le rang qui suit la question dans l'échange de Volt
+  u.live={ask:text,at:(S.msgs[c.id]||[]).length+1,content:"",thinking:"",done:false};
+  u.err=null;u.draft="";
+  draw();
+  // remonté pour relire : la question posée se voit quand même (draw garde le défilement, il faut descendre après)
+  const v=$(`.pv[data-id="${c.id}"]`);if(v)v.scrollTop=v.scrollHeight;
+  // envoyée par la flèche : le clavier revient à la zone de saisie, prêt pour la question suivante
+  $(`textarea[data-id="${c.id}"]`)?.focus();
+}
+function tile(p){
+  const b=h("button","pt",ico(p,"md"),h("span","",p.name),h("small","",p.key===OLLAMA?T("sur ce PC"):hostOf(p.url)));
+  b.addEventListener("click",()=>{PICK=false;send({cmd:"new",p:p.key});draw()});
+  return b;
+}
+
+function draw(){
+  // ce que l'utilisateur fait survit au rendu : texte tapé (gardé à chaque frappe), curseur, défilement des messages,
+  // clavier sur un onglet de conversation (Suppr y ferme, en deux gestes pour une conversation Ollama qui a un échange)
+  const f=document.activeElement,fid=f&&f.tagName==="TEXTAREA"?+f.dataset.id:0,sel=fid?[f.selectionStart,f.selectionEnd]:[0,0],ft=f&&f.matches(".ct")&&f.dataset.id,fi=$$(".ct").indexOf(f),fv=f&&f.matches(":focus-visible");
+  for(const v of $$(".pv"))U(+v.dataset.id).top=v.scrollHeight-v.scrollTop-v.clientHeight<40?null:v.scrollTop;
+  LIVE.clear();
+  const sh=PICK?[]:shown(),sb=$("#splitb");
+  $("#ctabs").replaceChildren(...S.convs.map(tab));
+  $("#ctabs .on")?.scrollIntoView({inline:"nearest",block:"nearest"}); // beaucoup de conversations : la montrée reste visible
+  // clavier rendu à l'onglet redessiné. Disparu alors qu'il montrait son anneau (:focus-visible, après une Suppr) : à
+  // son voisin, ou au « + » s'il n'en reste aucun, plutôt qu'à body. Sans anneau (sa croix cliquée : Chromium donne le
+  // clavier au bouton cliqué), nulle part : le voisin l'aurait sans anneau ni croix, et une Suppr le fermerait
+  if(ft){const t=$$(".ct"),e=$(`.ct[data-id="${ft}"]`)||fv&&(t[Math.min(fi,t.length-1)]||$("#newb"));if(e)e.focus()}
+  sb.classList.toggle("on",!!S.split);sb.setAttribute("aria-pressed",!!S.split);sb.disabled=!S.split&&S.convs.length<2;
+  $("#wideb").classList.toggle("on",!!S.wide);$("#wideb").setAttribute("aria-pressed",!!S.wide);
+  $("#newb").classList.toggle("on",PICK);
+  $("#pick").hidden=!PICK;$("#empty").hidden=PICK||!!sh.length;
+  // modèles d'Ollama demandés quand une conversation Ollama apparaît (son onglet choisi, une nouvelle) : un « ollama
+  // pull » fait entre-temps s'y voit, sans redemander la liste à chaque rendu. Cachée par la page de choix, elle n'a pas
+  // disparu (« + » refermé sans choisir ne redemande rien). Redemandés après une erreur : « Démarrage d'Ollama… »
+  // jusqu'à la réponse au lieu de l'ancienne erreur, d'où avant le dessin des conversations
+  const ol=sh.filter(c=>c.p===OLLAMA).map(c=>c.id),fresh=ol.some(id=>!lastOl.includes(id));
+  if(!PICK)lastOl=ol;
+  if(ol.length&&(!M||fresh)&&!asked){asked=true;if(M&&M.err)M=null;send({cmd:"models"})}
+  $("#panes").classList.toggle("split",sh.length>1);
+  $("#panes").replaceChildren(...sh.map(c=>{const p=prov(c.p);return c.p===OLLAMA?chat(c,p):site(c,p)}));
+  if(PICK)for(const g of[0,1])$("#g"+g).replaceChildren(...S.providers.filter(p=>p.group===g).map(tile));
+  for(const v of $$(".pv")){const t=U(+v.dataset.id).top;v.scrollTop=t==null?v.scrollHeight:t}
+  const t=fid&&$(`textarea[data-id="${fid}"]`);
+  if(t){t.focus();t.setSelectionRange(...sel)}
+  slots();
+}
+// emplacements des vues de site, en retraits depuis les bords de la page (justes quand la largeur change) ; [] pendant
+// le choix d'un fournisseur, que les vues couvriraient
+function slots(){
+  const s=PICK?[]:$$(".slot[data-id]").map(e=>{const r=e.getBoundingClientRect();return{id:+e.dataset.id,l:Math.round(r.left),t:Math.round(r.top),r:Math.round(innerWidth-r.right),b:Math.round(innerHeight-r.bottom)}});
+  const j=JSON.stringify(s);
+  if(j!==lastSlots){lastSlots=j;send({cmd:"slots",s})}
+}
+
+// ===== appelées par Volt (evaluate_script) =====
+function render(st){
+  S={convs:[],providers:[],msgs:{},...st};
+  for(const id in UL)if(!conv(+id))delete UL[id];
+  // réponse finie et rangée par Volt dans l'échange : la copie locale s'efface, sa réflexion reste au même rang
+  for(const c of S.convs){const u=UL[c.id],l=u&&u.live;if(l&&!c.busy&&(S.msgs[c.id]||[]).length>l.at){if(l.thinking)u.th[l.at]=l.thinking;u.live=null}}
+  draw();
+  // conversation Ollama qui vient d'être montrée : le curseur va dans sa zone de saisie
+  if(S.active!==lastAct){lastAct=S.active;const c=conv(S.active);if(c&&c.p===OLLAMA&&!PICK)$(`textarea[data-id="${c.id}"]`)?.focus()}
+}
+function chunk(id,content,thinking){
+  const u=U(id),m=S.msgs[id];
+  // réponse que cette page n'a pas demandée (page rechargée pendant la réponse) : suivie seulement si on la voit. Volt
+  // range la question et une réponse vide dès « send » puis y ajoute chaque morceau : la réponse en cours est son
+  // dernier message, qu'elle continue (sinon elle serait coupée en deux bulles, et sa fin affichée deux fois)
+  if(!u.live){
+    if(!m)return;
+    const last=m[m.length-1],at=last&&last.role==="assistant"?m.length-1:m.length;
+    u.live={ask:"",at,content:(at<m.length?last.content:"")+(content||""),thinking:thinking||"",done:false};
+    return draw();
+  }
+  u.live.content+=content||"";u.live.thinking+=thinking||"";
+  const e=LIVE.get(id),v=e&&e.body.parentNode;
+  if(!v)return;
+  const stick=v.scrollHeight-v.scrollTop-v.clientHeight<40; // en bas : on suit la réponse ; remonté pour relire : on ne bouge pas
+  fill(e,u.live);
+  if(stick)v.scrollTop=v.scrollHeight;
+}
+// réponse finie. La conversation reste occupée jusqu'au render() qui suit, où Volt donne l'échange à jour (réponse vide
+// retirée) : une question posée entre les deux compterait mal le rang de sa réponse, qui s'afficherait alors deux fois
+function done(id,err){
+  const u=U(id);
+  if(u.live)u.live.done=true;
+  u.err=err||null;
+  draw();
+}
+function models(list,err,missing){M={list:list||[],err:err||null,missing:!!missing};asked=false;draw()}
+// variables de l'interface de Volt ("--a:#9b5cff;--bg:#0b0c10;…") : le volet suit le thème et l'accent choisis
+function theme(vars){
+  for(const d of String(vars).split(";")){const i=d.indexOf(":"),k=d.slice(0,i).trim();if(i>0&&k.startsWith("--"))document.documentElement.style.setProperty(k,d.slice(i+1).trim())}
+}
+
+$("#newb").addEventListener("click",()=>{PICK=!PICK;draw()});
+$("#emptyb").addEventListener("click",()=>{PICK=true;draw()});
+$("#pickx").addEventListener("click",()=>{PICK=false;draw()});
+$("#splitb").addEventListener("click",()=>send({cmd:"split"}));
+$("#wideb").addEventListener("click",()=>send({cmd:"wide"}));
+$("#closeb").addEventListener("click",()=>send({cmd:"hide"}));
+addEventListener("keydown",e=>{if(e.key==="Escape"&&PICK){PICK=false;draw()}});
+// menu du moteur seulement pour copier ou coller (texte choisi, zone de saisie), comme ui.html : jamais « Actualiser »
+addEventListener("contextmenu",e=>{if(e.target.tagName!=="TEXTAREA"&&!getSelection().toString())e.preventDefault()});
+new ResizeObserver(slots).observe($("#panes"));
+// molette sur les onglets de conversations : défilement en largeur (leur barre de défilement est masquée)
+$("#ctabs").addEventListener("wheel",e=>{e.currentTarget.scrollLeft+=e.deltaY},{passive:true});
+addEventListener("resize",slots);
+// poignée : largeur = largeur au départ + chemin parcouru vers la gauche, en coordonnées d'écran (la vue bouge sous le
+// pointeur pendant le glisser) ; end : relâchée, Volt enregistre la largeur
+const grip=$("#grip");let drag=null;
+grip.addEventListener("pointerdown",e=>{if(e.button)return;drag={x:e.screenX,w:innerWidth,l:0};grip.setPointerCapture(e.pointerId);grip.classList.add("on")});
+grip.addEventListener("pointermove",e=>{if(!drag)return;const w=Math.round(drag.w+drag.x-e.screenX);if(w!==drag.l){drag.l=w;send({cmd:"width",w,end:false})}});
+const drop=()=>{if(drag&&drag.l)send({cmd:"width",w:drag.l,end:true});drag=null;grip.classList.remove("on")};
+grip.addEventListener("pointerup",drop);grip.addEventListener("lostpointercapture",drop);
+send({cmd:"ready"});
+</script>
+</body>
+</html>

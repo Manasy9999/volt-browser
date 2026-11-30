@@ -1,9 +1,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod ai;
 mod audio;
 mod cards;
 mod chromium;
 mod migrate;
 mod obf;
+mod ollama;
 mod cmp;
 mod cookies;
 mod defaults;
@@ -85,6 +87,30 @@ static DRAWER_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 
 fn drawer_w() -> f64 {
     if full() { 0.0 } else { DRAWER_W.load(std::sync::atomic::Ordering::Relaxed) as f64 }
+}
+
+// Volet IA de la fenêtre courante : largeur demandée (px logiques, 0 = fermé), échangée par `swap_win!` comme celle du
+// tiroir ; la page est réduite d'autant à droite.
+static AI_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Largeur affichée du volet IA : 0 en plein écran (F11 ou vidéo, comme le tiroir), sinon la demandée, bornée pour que la
+/// page garde sa place (ai::effective).
+fn ai_w(win: &Window) -> f64 {
+    if full() {
+        return 0.0;
+    }
+    ai::effective(AI_W.load(std::sync::atomic::Ordering::Relaxed) as f64, ai_avail(win))
+}
+
+/// Place du volet IA et de la page : la largeur de la fenêtre, sans ses bords ni le tiroir (px logiques).
+fn ai_avail(win: &Window) -> f64 {
+    win.inner_size().to_logical::<f64>(win.scale_factor()).width - 2.0 * border(win) - drawer_w()
+}
+
+/// Range la largeur que demande le volet `ai` de la fenêtre courante (0 s'il est fermé) ; rend la précédente.
+fn set_ai_w(win: &Window, ai: &ai::Panel) -> u32 {
+    let w = win.inner_size().to_logical::<f64>(win.scale_factor()).width;
+    AI_W.swap(if ai.open { ai.wanted(w).round() as u32 } else { 0 }, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn top() -> f64 {
@@ -299,7 +325,7 @@ enum Src {
 /// À quelle fenêtre revient un évènement.
 enum Dest {
     Win(WindowId),
-    Tab(u32), // celle qui porte cet onglet
+    Tab(u32), // celle qui porte cet onglet, ou cette conversation du volet IA (même compteur d'identifiants)
     Here,     // n'importe laquelle : la courante
 }
 
@@ -309,6 +335,7 @@ enum Dest {
 struct Parked {
     ui: WebView,
     tabs: Vec<Tab>,
+    ai: ai::Panel, // volet IA de cette fenêtre : avant `win`, ses vues meurent avant elle
     win: Window,
     active: u32,
     panel: bool,
@@ -318,12 +345,13 @@ struct Parked {
     first: bool,
     fresh: bool,
     private: bool, // navigation privée : ni historique, ni session, ni aperçus sur le disque ; vues hors du profil
-    // mise en page de cette fenêtre (les globales FAVH, DRAWER, DRAWER_W et FULL sont celles de la courante)
+    // mise en page de cette fenêtre (les globales FAVH, DRAWER, DRAWER_W, FULL et AI_W sont celles de la courante)
     favh: u32,
     over: u32,
     drawer: bool,
     drawer_w: u32,
     full: u8,
+    ai_w: u32,
 }
 
 /// Opération sur les fenêtres, demandée pendant un évènement et faite à la fin de son traitement.
@@ -343,7 +371,7 @@ enum Ev {
     Title(u32, String),
     Load(u32, String, bool),
     Url(u32, String), // adresse changée sans rechargement
-    Open(Option<u32>, String), // adresse à ouvrir : demandée par la page de cet onglet, ou (None) venue du dehors
+    Open(Option<u32>, String), // adresse à ouvrir : demandée par la page de cet onglet ou de cette conversation du volet IA (son `bg` dit si c'est en arrière-plan), ou (None) venue d'ailleurs (autre Volt, interface, page du volet)
     Exts(Value),
     ExtChanged,
     ExtFolder(PathBuf),
@@ -353,7 +381,7 @@ enum Ev {
     Icon(u32, String), // icône du site de l'onglet
     Blocked(u32, String), // fenêtre demandée par la page sans geste de l'utilisateur
     Zoom(u32, f64),
-    Bg(u32), // Ctrl+clic ou clic molette sur un lien de cet onglet
+    Bg(u32), // Ctrl+clic ou clic molette sur un lien de cet onglet, ou de cette conversation du volet IA
     Dls,     // la liste des téléchargements a changé (dl.rs)
     DlAsk(u32), // un téléchargement de cet onglet attend qu'on demande où l'enregistrer
     DlNote(u32, u32), // onglet, téléchargement : il vient de commencer ou de finir, à signaler par la petite notif
@@ -375,6 +403,11 @@ enum Ev {
     PwSave(u32, String), // formulaire envoyé : {u,p} en JSON ; le mot de passe ne va qu'ici, jamais journalisé
     Hello(Value, bool), // Windows Hello terminé pour l'action `cmd` : vrai = validé
     Vicon(String, String, String), // logo résolu pour une vignette : (url de la vignette, url de l'icône, couleur dominante)
+    Ai(WindowId, String), // message de la page du volet IA de cette fenêtre (ai.html)
+    AiModels(WindowId, Result<Vec<ollama::Model>, String>), // modèles d'Ollama, pour le volet de cette fenêtre
+    AiChunk(u32, String, String), // conversation Ollama : morceau de réponse, morceau de réflexion
+    AiDone(u32, Option<String>), // fin de la réponse d'Ollama ; Some : son erreur
+    Conv(u32, ai::ConvEv), // titre, adresse, Ctrl+F ou raccourci d'une vue de site du volet (identifiant de sa conversation)
 }
 
 impl Ev {
@@ -382,8 +415,8 @@ impl Ev {
     /// normale regardée (un lien venu du dehors s'y ouvre).
     fn dest(&self, asked: WindowId, front: WindowId) -> Dest {
         match self {
-            Ev::Ui(w, _) | Ev::Key(Src::Win(w), _) => Dest::Win(*w),
-            Ev::Key(Src::Tab(t), _) | Ev::Title(t, _) | Ev::Load(t, ..) | Ev::Url(t, _) | Ev::Audio(t, _) | Ev::Icon(t, _) | Ev::Blocked(t, _) | Ev::Zoom(t, _) | Ev::Bg(t) | Ev::DlAsk(t) | Ev::DlNote(t, _) | Ev::SignTab(t, ..) | Ev::SignReady(t) | Ev::SignSigs(t, _) | Ev::Fullscreen(t, _) | Ev::State(t, _) | Ev::Lang(t, ..) | Ev::PwForm(t) | Ev::PwSave(t, _) | Ev::Card(t, ..) | Ev::CardTarget(t, _) | Ev::Open(Some(t), _) => Dest::Tab(*t),
+            Ev::Ui(w, _) | Ev::Key(Src::Win(w), _) | Ev::Ai(w, _) | Ev::AiModels(w, _) => Dest::Win(*w),
+            Ev::Key(Src::Tab(t), _) | Ev::Title(t, _) | Ev::Load(t, ..) | Ev::Url(t, _) | Ev::Audio(t, _) | Ev::Icon(t, _) | Ev::Blocked(t, _) | Ev::Zoom(t, _) | Ev::Bg(t) | Ev::DlAsk(t) | Ev::DlNote(t, _) | Ev::SignTab(t, ..) | Ev::SignReady(t) | Ev::SignSigs(t, _) | Ev::Fullscreen(t, _) | Ev::State(t, _) | Ev::Lang(t, ..) | Ev::PwForm(t) | Ev::PwSave(t, _) | Ev::Card(t, ..) | Ev::CardTarget(t, _) | Ev::Open(Some(t), _) | Ev::AiChunk(t, ..) | Ev::AiDone(t, _) | Ev::Conv(t, _) => Dest::Tab(*t),
             Ev::Cmd(_) | Ev::Sign(_) | Ev::Perms(_) | Ev::Tasks(_) | Ev::Cookies(_) | Ev::Hello(..) | Ev::Vicon(..) | Ev::Toast(_) | Ev::ExtFolder(_) | Ev::Update(_) => Dest::Win(asked),
             Ev::Open(None, _) | Ev::Raise => Dest::Win(front),
             Ev::Exts(_) | Ev::ExtChanged | Ev::Cpu(_) | Ev::Dls => Dest::Here,
@@ -638,8 +671,14 @@ fn border(win: &Window) -> f64 {
 
 fn content_rect(win: &Window) -> Rect {
     let (s, b) = (win.inner_size().to_logical::<f64>(win.scale_factor()), border(win));
-    let l = drawer_w();
-    Rect { position: LogicalPosition::new(b + l, top()).into(), size: LogicalSize::new((s.width - 2.0 * b - l).max(0.0), (s.height - top() - b).max(0.0)).into() }
+    // tiroir à gauche, volet IA à droite
+    Rect { position: LogicalPosition::new(b + drawer_w(), top()).into(), size: LogicalSize::new((ai_avail(win) - ai_w(win)).max(0.0), (s.height - top() - b).max(0.0)).into() }
+}
+
+/// Rectangle du volet IA dans la fenêtre (x, y, largeur, hauteur en px logiques) : à droite, de la barre du haut au bas.
+fn ai_rect(win: &Window) -> (f64, f64, f64, f64) {
+    let s = win.inner_size().to_logical::<f64>(win.scale_factor());
+    ai::rect(s.width, s.height, border(win), top(), ai_w(win))
 }
 
 fn ui_rect(win: &Window, panel: bool) -> Rect {
@@ -853,6 +892,15 @@ fn persist(s: &mut Settings, tabs: Option<&[Tab]>, groups: &[Group], hist: &[Vis
     let _ = fs::remove_dir_all(previews());
 }
 
+/// Volet IA d'une fenêtre enregistré pour le lancement suivant (ai.json) : seulement s'il a servi dans cette fenêtre (sa
+/// page existe) ou porte des conversations (celles revenues au démarrage, volet fermé, sont sans page), pour qu'une
+/// fenêtre qui ne l'a jamais ouvert n'efface pas les conversations d'une autre ; jamais en fenêtre privée.
+fn save_ai(dir: &std::path::Path, ai: &ai::Panel, private: bool) {
+    if !private && (ai.view.is_some() || !ai.convs.is_empty()) {
+        ai::save(dir, &ai.to_saved());
+    }
+}
+
 /// Ferme l'onglet `id` ; renvoie le nouvel onglet actif, ou None s'il n'en reste plus.
 fn close_tab(tabs: &mut Vec<Tab>, active: u32, id: u32) -> Option<u32> {
     let i = tabs.iter().position(|t| t.id == id)?;
@@ -865,6 +913,7 @@ fn close_tab(tabs: &mut Vec<Tab>, active: u32, id: u32) -> Option<u32> {
 
 /// Seul chemin de fermeture : pile « Rouvrir », capture d'aperçu supprimée ; None s'il ne reste aucun onglet.
 fn close(tabs: &mut Vec<Tab>, mut active: u32, ids: &[u32], closed: &mut Vec<(usize, String)>) -> Option<u32> {
+    audio::settle(); // une page peut envoyer « cf » puis « cw » d'un coup : le moteur finit d'abord sa barre de recherche
     for &id in ids {
         let Some(i) = tabs.iter().position(|t| t.id == id) else { continue };
         tabmenu::remember(closed, i, &tabs[i].url);
@@ -977,6 +1026,7 @@ fn unload_over_budget(tabs: &mut [Tab], active: u32, keep: u32, keep_frozen: u32
     // les onglets gelés tout seuls (cachés depuis 2 min) comptent aussi : on garde `keep + keep_frozen` onglets vivants au plus
     let out = over_budget(&view(tabs, None), if keep_frozen > 0 && keep > 0 { keep + keep_frozen } else { keep });
     for t in tabs.iter_mut().filter(|t| out.contains(&t.id)) {
+        audio::settle(); // onglet quitté juste après Ctrl+F (« cf » puis « ctab » d'une page) : voir audio::settle
         t.wv = None;
         t.frozen = false;
     }
@@ -1302,6 +1352,15 @@ fn main() {
         active = next_id;
     }
     let mut panel = false;
+    // volet IA de la fenêtre courante (ceux des autres fenêtres attendent dans Parked) : il revient comme on l'a laissé
+    // (ai.json), avec ses conversations, numérotées au compteur des onglets. Lu après les onglets du démarrage : le premier
+    // garde l'identifiant 1, celui que « resume » remplace par la session. Les vues des sites naissent quand la page du
+    // volet donne leurs emplacements.
+    let mut ai = ai::Panel::from_saved(ai::load(&dir), &mut next_id);
+    if ai.open {
+        ai.view = Some(ai::make_view(&win, &mut ctx, &proxy, &args));
+    }
+    set_ai_w(&win, &ai);
     // autres fenêtres (voir Parked) ; la courante est-elle privée ; opération sur les fenêtres en attente ;
     // fenêtre dont l'interface a parlé en dernier, et dernière fenêtre normale regardée
     let mut parked: Vec<Parked> = vec![];
@@ -1323,6 +1382,9 @@ fn main() {
     let mut pending_save: Option<vault::Entry> = None; // identifiant envoyé, en attente du clic « Enregistrer » (jamais sur le disque)
 
     ev_loop.run(move |event, target, flow| {
+        // sortie décidée (tao passe alors ExitWithCode à chaque évènement) : ceux qui restent, gardés pendant settle compris,
+        // ne relancent pas de recherche, les vues étant détruites juste après sans attendre le moteur (voir audio::settle)
+        let leaving = matches!(*flow, ControlFlow::ExitWithCode(_));
         *flow = ControlFlow::WaitUntil(next_tick);
 
         // Charge une fenêtre qui attendait à la place de la courante (qui prend sa place dans `parked`).
@@ -1340,11 +1402,13 @@ fn main() {
                 std::mem::swap(&mut first, &mut p.first);
                 std::mem::swap(&mut fresh, &mut p.fresh);
                 std::mem::swap(&mut private, &mut p.private);
+                std::mem::swap(&mut ai, &mut p.ai);
                 p.favh = FAVH.swap(p.favh, std::sync::atomic::Ordering::Relaxed);
                 p.over = OVER.swap(p.over, std::sync::atomic::Ordering::Relaxed);
                 p.drawer = DRAWER.swap(p.drawer, std::sync::atomic::Ordering::Relaxed);
                 p.drawer_w = DRAWER_W.swap(p.drawer_w, std::sync::atomic::Ordering::Relaxed);
                 p.full = FULL.swap(p.full, std::sync::atomic::Ordering::Relaxed);
+                p.ai_w = AI_W.swap(p.ai_w, std::sync::atomic::Ordering::Relaxed);
             }};
         }
         // L'évènement vise-t-il une fenêtre qui attend ? Elle devient la courante avant tout le reste.
@@ -1355,7 +1419,7 @@ fn main() {
             },
             Event::UserEvent(e) => match e.dest(asked, front) {
                 Dest::Win(w) => parked.iter().position(|p| p.win.id() == w),
-                Dest::Tab(t) => parked.iter().position(|p| p.tabs.iter().any(|x| x.id == t)),
+                Dest::Tab(t) => parked.iter().position(|p| p.tabs.iter().any(|x| x.id == t) || p.ai.has(t)),
                 Dest::Here => None,
             },
             _ => None,
@@ -1364,14 +1428,15 @@ fn main() {
             swap_win!(&mut parked[i]);
         }
 
-        // Place interface et page ; la page (au-dessus de l'interface) d'abord quand elle gagne de la place,
-        // sinon l'interface qui rétrécit laisserait voir une image le fond de la fenêtre.
-        let place = |ui: &WebView, wv: Option<&WebView>, panel: bool, page_first: bool| {
+        // Place interface, page et volet IA ; la page (au-dessus de l'interface) d'abord quand elle gagne de la place,
+        // sinon l'interface ou le volet qui rétrécit laisserait voir une image le fond de la fenêtre.
+        let place = |ui: &WebView, wv: Option<&WebView>, ai: &ai::Panel, panel: bool, page_first: bool| {
             let page = || wv.map(|w| w.set_bounds(content_rect(&win)));
             if page_first {
                 page();
             }
             let _ = ui.set_bounds(ui_rect(&win, panel));
+            ai::place(ai, ai_rect(&win));
             if !page_first {
                 page();
             }
@@ -1458,10 +1523,12 @@ fn main() {
                 // Tout de suite (pas au regroupement) : pendant un redimensionnement, Windows
                 // retient la fin de vague jusqu'au relâchement de la souris.
                 if !m {
+                    set_ai_w(&win, &ai); // « élargir » suit la largeur de la fenêtre
                     let _ = ui.set_bounds(ui_rect(&win, panel));
                     if let Some(w) = tabs.iter().find(|t| t.id == active).and_then(|t| t.wv.as_ref()) {
                         let _ = w.set_bounds(content_rect(&win));
                     }
+                    ai::place(&ai, ai_rect(&win));
                 }
                 dirty = true;
             }
@@ -1487,7 +1554,10 @@ fn main() {
             // dernière fenêtre : Volt se ferme ; sinon seule cette fenêtre part (voir WinOp::Close)
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if parked.is_empty() {
+                    save_ai(&dir, &ai, private);
                     persist(&mut s, (!private).then_some(&tabs[..]), &groups, &hist, &cfg_path, &hist_path, false, offer_n(&offer) > 0);
+                    audio::settle(); // sortie juste après un Ctrl+F : ici, pas dans LoopDestroyed (voir audio::settle)
+                    win.request_redraw(); // WM_PAINT pris par la boucle de settle : voir audio::settle
                     *flow = ControlFlow::Exit;
                 } else {
                     winop = Some(WinOp::Close);
@@ -1661,14 +1731,22 @@ fn main() {
                     // page ouverte par une extension (accueil à l'installation, parfois sur son site) : en arrière-plan, l'onglet regardé reste
                     // shortcut: un lien ouvert par l'utilisateur dans les 15 s d'une installation part aussi en arrière-plan ; suffisant tant que le moteur ne dit pas qui ouvre
                     Ev::Open(_, url) if url.starts_with("chrome-extension://") || ext_at.is_some_and(|t| t.elapsed() < EXT_WELCOME) => open(&url, &mut tabs, None),
-                    // lien ouvert par Ctrl+clic ou clic molette : en arrière-plan, on reste sur la page
+                    // lien ouvert par Ctrl+clic ou clic molette, dans un onglet ou une conversation du volet : en arrière-plan,
+                    // on reste sur la page
                     Ev::Open(from, url) => {
-                        let bg = from.and_then(|id| tabs.iter_mut().find(|t| t.id == id)).and_then(|t| t.bg.take()).is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
+                        let bg = from
+                            .and_then(|id| match tabs.iter_mut().find(|t| t.id == id) {
+                                Some(t) => t.bg.take(),
+                                None => ai.get_mut(id).and_then(|c| c.bg.take()),
+                            })
+                            .is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
                         open(&url, &mut tabs, (!bg).then_some(&mut active))
                     }
                     Ev::Bg(id) => {
                         if let Some(t) = tabs.iter_mut().find(|x| x.id == id) {
                             t.bg = Some(Instant::now());
+                        } else if let Some(c) = ai.get_mut(id) {
+                            c.bg = Some(Instant::now());
                         }
                         return;
                     }
@@ -1695,6 +1773,10 @@ fn main() {
                         win.set_minimized(false);
                         win.set_focus();
                     }
+                    // raccourci d'un onglet caché (comme `layout` les cache : un autre que l'actif, ou l'actif sous le panneau de
+                    // l'interface ou dans la fenêtre réduite) : sa page l'a simulé, une vraie touche ne vient que de l'onglet
+                    // affiché, qui a le clavier (F11 d'audio::watch_f11 compris)
+                    Ev::Key(Src::Tab(t), _) if t != active || panel || minimized_at.is_some() => return,
                     Ev::Key(_, k) => {
                         let i = tabs.iter().position(|t| t.id == active).unwrap_or(0);
                         // barre d'adresse, recherche d'onglets ou tiroir demandés en plein écran : on en sort d'abord. Sinon
@@ -1730,7 +1812,7 @@ fn main() {
                             }
                             // recherche dans la page, panneau des téléchargements : ceux du moteur, sur l'onglet affiché
                             "cf" => {
-                                if let Some(w) = tabs.get(i).and_then(|t| t.wv.as_ref()) {
+                                if !leaving && let Some(w) = tabs.get(i).and_then(|t| t.wv.as_ref()) {
                                     audio::find(w);
                                 }
                                 return;
@@ -2017,6 +2099,236 @@ fn main() {
                         }
                         return;
                     }
+                    // message d'une fenêtre fermée entre-temps : plus rien à faire
+                    Ev::Ai(w, _) | Ev::AiModels(w, _) if w != win.id() => return,
+                    // page du volet IA de cette fenêtre (ai.html) : seuls ses messages connus sont lus (ai::parse)
+                    Ev::Ai(wid, body) => {
+                        asked = wid;
+                        let Some(cmd) = serde_json::from_str::<Value>(&body).ok().and_then(|v| ai::parse(&v)) else { return };
+                        let page = tabs.iter().find(|t| t.id == active).and_then(|t| t.wv.as_ref());
+                        match cmd {
+                            // page prête (à sa naissance, après un rechargement) : le thème de l'interface, puis l'état du volet
+                            ai::Cmd::Ready => {
+                                if let Some(view) = ai.view.as_ref().filter(|_| !ai.theme.is_empty()) {
+                                    let _ = view.evaluate_script(&format!("theme({})", json!(ai.theme)));
+                                }
+                                ai::render(&ai);
+                                return;
+                            }
+                            // croix du volet : il se ferme, le clavier revient à la page
+                            ai::Cmd::Hide => {
+                                ai.open = false;
+                                set_ai_w(&win, &ai);
+                                save_ai(&dir, &ai, private);
+                                if let Some(w) = page {
+                                    let _ = w.focus();
+                                }
+                            }
+                            // bord du volet glissé : largeur posée à chaque mouvement, tout de suite (comme « drawerw »), sans rendu
+                            // ni mise en page, faits une fois au lâcher ; « élargir » s'éteint, sinon le volet resterait à 60 % au moins
+                            ai::Cmd::Width(w, end) => {
+                                (ai.width, ai.wide) = (ai::effective(w.max(ai::MIN_W), ai_avail(&win)).round() as u32, false);
+                                let old = set_ai_w(&win, &ai);
+                                place(&ui, page, &ai, panel, AI_W.load(std::sync::atomic::Ordering::Relaxed) < old);
+                                if !end {
+                                    return;
+                                }
+                                ai::render(&ai); // fin du glisser : bouton « élargir » à jour, panneau des réglages au bord du volet
+                                save_ai(&dir, &ai, private);
+                            }
+                            ai::Cmd::Wide => {
+                                ai.wide = !ai.wide;
+                                let old = set_ai_w(&win, &ai);
+                                ai::render(&ai);
+                                // comme au glisser : le volet qui grandit d'abord, la page qui s'élargit d'abord (sinon une
+                                // image laisse voir le fond entre les deux)
+                                place(&ui, page, &ai, panel, AI_W.load(std::sync::atomic::Ordering::Relaxed) < old);
+                                save_ai(&dir, &ai, private);
+                            }
+                            // emplacements des vues de site (`layout` les y place et les montre) ; un site montré sans vue a la
+                            // sienne maintenant : conversation revenue au lancement, seconde de « deux à la fois »
+                            ai::Cmd::Slots(v) => {
+                                ai.slots = v;
+                                for id in ai.shown() {
+                                    if let Some(c) = ai.get_mut(id).filter(|c| c.site() && c.wv.is_none()) {
+                                        c.wv = Some(ai::make_conv(&win, &mut ctx, &proxy, &args, id, &c.url, s.dark_web));
+                                    }
+                                }
+                            }
+                            // nouvelle conversation, montrée ; un site a sa vue tout de suite, avec le clavier
+                            ai::Cmd::New(key) => {
+                                let Some(id) = ai.add(&key, &mut next_id) else { return };
+                                if let Some(c) = ai.get_mut(id).filter(|c| c.site()) {
+                                    let w = ai::make_conv(&win, &mut ctx, &proxy, &args, id, &c.url, s.dark_web);
+                                    let _ = w.focus();
+                                    c.wv = Some(w);
+                                }
+                                ai::render(&ai);
+                                save_ai(&dir, &ai, private);
+                            }
+                            // conversation montrée (onglet du volet) : un site a sa vue, créée s'il le faut, et le clavier
+                            ai::Cmd::Show(id) => {
+                                ai.show(id);
+                                if let Some(c) = ai.get_mut(id).filter(|c| c.site()) {
+                                    if c.wv.is_none() {
+                                        c.wv = Some(ai::make_conv(&win, &mut ctx, &proxy, &args, id, &c.url, s.dark_web));
+                                    }
+                                    if let Some(w) = &c.wv {
+                                        let _ = w.focus();
+                                    }
+                                }
+                                ai::render(&ai);
+                            }
+                            // conversation fermée : retirée (sa réponse d'Ollama s'arrête), sa vue détruite ici, une fois
+                            // finie la barre de recherche d'un Ctrl+F de l'instant (audio::settle)
+                            ai::Cmd::Close(id) => {
+                                audio::settle();
+                                let _ = ai.close(id);
+                                ai::render(&ai);
+                                save_ai(&dir, &ai, private);
+                            }
+                            // « deux à la fois » : la seconde a sa vue quand la page du volet donne son emplacement
+                            ai::Cmd::Split => {
+                                ai.toggle_split();
+                                ai::render(&ai);
+                                save_ai(&dir, &ai, private);
+                            }
+                            // la page de la conversation dans un onglet de Volt : son adresse du moment, jamais une adresse venue
+                            // de la page du volet
+                            ai::Cmd::Tab(id) => match ai.get(id).and_then(|c| defaults::web_url(&c.url)) {
+                                Some(u) => open(&u, &mut tabs, Some(&mut active)),
+                                None => return,
+                            },
+                            // modèles d'Ollama, démarré s'il dort : cherchés en fond, rendus par Ev::AiModels
+                            ai::Cmd::Models => {
+                                let p = proxy.clone();
+                                std::thread::spawn(move || {
+                                    let _ = p.send_event(Ev::AiModels(wid, ollama::ensure(&std::sync::atomic::AtomicBool::new(false)).and_then(|_| ollama::models())));
+                                });
+                                return;
+                            }
+                            // question à Ollama : elle et une réponse vide rejoignent l'échange ; la réponse arrive en fond par
+                            // morceaux (Ev::AiChunk), puis sa fin (Ev::AiDone). Une seule à la fois par conversation.
+                            ai::Cmd::Send { id, text, model, think } => {
+                                let Some(c) = ai.get_mut(id).filter(|c| c.provider == ai::OLLAMA && !c.busy()) else {
+                                    // question refusée : la page attend quand même sa fin, sinon son bouton Arrêter resterait (ai.html, done)
+                                    if let Some(view) = &ai.view {
+                                        let _ = view.evaluate_script(&format!("done({id},null)"));
+                                    }
+                                    return;
+                                };
+                                if c.msgs.is_empty() {
+                                    c.title = text.chars().take(40).collect(); // la première question nomme la conversation
+                                }
+                                c.model = model.clone();
+                                c.msgs.push(ai::Msg { role: "user".into(), content: text });
+                                let history: Vec<(String, String)> = c.msgs.iter().map(|m| (m.role.clone(), m.content.clone())).collect();
+                                c.msgs.push(ai::Msg { role: "assistant".into(), content: String::new() });
+                                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                c.stop = Some(stop.clone());
+                                let p = proxy.clone();
+                                std::thread::spawn(move || {
+                                    // morceaux regroupés toutes les 40 ms : un évènement par jeton (une centaine par seconde) occuperait la boucle
+                                    let chunk = |said, thought| {
+                                        let _ = p.send_event(Ev::AiChunk(id, said, thought));
+                                    };
+                                    let r = ollama::grouped(Duration::from_millis(40), chunk, |on| ollama::ensure(&stop).and_then(|_| ollama::chat(&model, &history, think, &stop, on)));
+                                    let _ = p.send_event(Ev::AiDone(id, r.err()));
+                                });
+                                save_ai(&dir, &ai, private); // la question survit à un arrêt net de Volt pendant la réponse (to_saved écarte la réponse encore vide)
+                                ai::render(&ai);
+                                return;
+                            }
+                            // « Arrêter » : `stop` est lu pendant le démarrage d'Ollama, juste avant l'envoi de la question, puis
+                            // dans le quart de seconde, même pendant un silence d'Ollama (Ev::AiDone suit)
+                            ai::Cmd::Stop(id) => {
+                                if let Some(f) = ai.get(id).and_then(|c| c.stop.as_ref()) {
+                                    f.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                return;
+                            }
+                            // Ollama absent : sa page de téléchargement, dans un onglet
+                            ai::Cmd::GetOllama => open("https://ollama.com/download", &mut tabs, Some(&mut active)),
+                        }
+                    }
+                    // titre, adresse, Ctrl+F ou raccourci d'une conversation de site : le titre va à l'onglet du volet, l'adresse
+                    // sert à « dans un onglet » et au lancement suivant, Ctrl+F cherche dans sa page ; ni historique ni mise en
+                    // page. La vue naît sur about:blank avant de partir vers le site : ce titre-là est écarté, comme pour les
+                    // onglets. Ctrl+F et raccourcis ne valent que d'une conversation à l'écran (comme `layout` la montre) : seule
+                    // elle a le clavier, ou celle qui va l'être (`Cmd::New` et `Cmd::Show` le lui donnent une image avant son
+                    // emplacement : un raccourci ou un Ctrl+F tapé entre-temps est écarté). Une autre qui les envoie les simule,
+                    // et Ctrl+T ou Ctrl+Tab agiraient sans qu'on la voie
+                    Ev::Conv(id, ev) => {
+                        let seen = ai.on_screen(id, ai.open && ai_w(&win) > 0.0 && minimized_at.is_none());
+                        let Some(c) = ai.get_mut(id) else { return };
+                        match ev {
+                            ai::ConvEv::Title(t) if !t.is_empty() && t != "about:blank" => {
+                                c.title = t;
+                                ai::render(&ai);
+                            }
+                            ai::ConvEv::Url(u) if u.starts_with("http") => {
+                                let was = (ai::refused(&c.url), vault::origin_of(&c.url));
+                                c.url = u;
+                                // page de refus de Google atteinte ou quittée (le volet affiche ou retire son explication), ou
+                                // autre site : l'en-tête de la conversation en montre l'hôte, seul repère du site affiché
+                                if (ai::refused(&c.url), vault::origin_of(&c.url)) != was {
+                                    ai::render(&ai);
+                                }
+                            }
+                            // Ctrl+F tapé dans la conversation : la barre de recherche du moteur sur sa page, jamais sur l'onglet
+                            ai::ConvEv::Find if seen && !leaving => {
+                                if let Some(w) = &c.wv {
+                                    audio::find(w);
+                                }
+                            }
+                            // raccourci de Volt tapé dans la conversation : pour cette fenêtre, comme de sa page du volet
+                            ai::ConvEv::Key(k) if seen => {
+                                let _ = proxy.send_event(Ev::Key(Src::Win(win.id()), k));
+                            }
+                            _ => {}
+                        }
+                        return;
+                    }
+                    // modèles d'Ollama pour la page du volet ; « missing » : Ollama n'est pas installé (elle propose de l'installer)
+                    Ev::AiModels(_, r) => {
+                        if let Some(view) = &ai.view {
+                            let missing = r.as_ref().is_err_and(|e| *e == ollama::missing());
+                            let (list, err) = match r {
+                                Ok(l) => (json!(l), Value::Null),
+                                Err(e) => (json!([]), json!(e)),
+                            };
+                            let _ = view.evaluate_script(&format!("models({list},{err},{missing})"));
+                        }
+                        return;
+                    }
+                    // morceau de réponse d'Ollama : ajouté à la réponse en cours et passé à la page du volet, sans rendu ni mise
+                    // en page (des dizaines par seconde). Conversation fermée, ou partie avec sa fenêtre : ses morceaux
+                    // encore en file ne vont nulle part, comme sa fin (Ev::AiDone)
+                    Ev::AiChunk(id, content, thinking) => {
+                        let Some(c) = ai.get_mut(id) else { return };
+                        if let Some(m) = c.msgs.last_mut() {
+                            m.content.push_str(&content);
+                        }
+                        if let Some(view) = &ai.view {
+                            let _ = view.evaluate_script(&format!("chunk({id},{},{})", json!(content), json!(thinking)));
+                        }
+                        return;
+                    }
+                    // fin de la réponse d'Ollama (Some : son erreur) : la conversation est libre. Une réponse restée vide (erreur,
+                    // arrêt avant le premier mot) est retirée : aucun tour vide renvoyé à Ollama à la question suivante
+                    Ev::AiDone(id, err) => {
+                        let Some(c) = ai.get_mut(id) else { return };
+                        c.stop = None;
+                        if c.msgs.last().is_some_and(|m| m.role == "assistant" && m.content.is_empty()) {
+                            c.msgs.pop();
+                        }
+                        if let Some(view) = &ai.view {
+                            let _ = view.evaluate_script(&format!("done({id},{})", json!(err)));
+                        }
+                        ai::render(&ai);
+                        save_ai(&dir, &ai, private);
+                        return;
+                    }
                     Ev::Ui(wid, body) => {
                         asked = wid;
                         let Ok(v) = serde_json::from_str::<Value>(&body) else { return };
@@ -2120,7 +2432,9 @@ fn main() {
                             "home" => { wv.map(|w| w.load_url(&s.home)); }
                             // l'indicateur suit tout de suite : le moteur ne prévient pas toujours d'un zoom qu'on lui impose
                             "find" => {
-                                wv.map(audio::find);
+                                if !leaving {
+                                    wv.map(audio::find);
+                                }
                                 return;
                             }
                             // autorisations des sites (caméra, micro, position…) : la liste, ou l'oubli d'un choix puis la liste
@@ -2134,7 +2448,8 @@ fn main() {
                                 });
                                 return;
                             }
-                            // gestionnaire de tâches : chaque processus de Volt avec les onglets qu'il sert, dans toutes les fenêtres
+                            // gestionnaire de tâches : chaque processus de Volt avec les onglets et les conversations du volet qu'il
+                            // sert, dans toutes les fenêtres
                             "tasks" => {
                                 let frame = |w: &WebView| {
                                     let mut f = 0u32;
@@ -2145,14 +2460,18 @@ fn main() {
                                 for (ts, act) in std::iter::once((&tabs, active)).chain(parked.iter().map(|p| (&p.tabs, p.active))) {
                                     pages.extend(ts.iter().filter_map(|t| Some((frame(t.wv.as_ref()?)?, t.id, t.title.clone(), t.id == act))));
                                 }
+                                // (cadre principal, titre) des conversations de site du volet
+                                let convs: Vec<(u32, String)> = ai.convs.iter().chain(parked.iter().flat_map(|p| p.ai.convs.iter())).filter_map(|c| Some((frame(c.wv.as_ref()?)?, c.title.clone()))).collect();
                                 let uis: Vec<u32> = std::iter::once(&ui).chain(parked.iter().map(|p| &p.ui)).filter_map(frame).collect();
+                                let panels: Vec<u32> = ai.view.iter().chain(parked.iter().filter_map(|p| p.ai.view.as_ref())).filter_map(frame).collect();
                                 let p = proxy.clone();
                                 perf::tasks(&ui, cores, move |l| {
                                     let rows: Vec<Value> = l
                                         .iter()
                                         .map(|t| {
                                             let on: Vec<Value> = pages.iter().filter(|x| t.frames.contains(&x.0)).map(|x| json!({"id": x.1, "title": x.2, "shown": x.3})).collect();
-                                            json!({"pid": t.pid, "kind": t.kind, "ui": t.frames.iter().any(|f| uis.contains(f)), "tabs": on, "ram": t.ram_mb, "cpu": t.cpu})
+                                            let cv: Vec<&String> = convs.iter().filter(|x| t.frames.contains(&x.0)).map(|x| &x.1).collect();
+                                            json!({"pid": t.pid, "kind": t.kind, "ui": t.frames.iter().any(|f| uis.contains(f)), "panel": t.frames.iter().any(|f| panels.contains(f)), "tabs": on, "convs": cv, "ram": t.ram_mb, "cpu": t.cpu})
                                         })
                                         .collect();
                                     let _ = p.send_event(Ev::Tasks(json!(rows)));
@@ -2451,8 +2770,9 @@ fn main() {
                                     s = n;
                                     dl::ASK.store(s.download_ask, std::sync::atomic::Ordering::Relaxed);
                                     // remplissage des formulaires changé : appliqué tout de suite aux onglets chargés de toutes les fenêtres
+                                    // et aux conversations du volet (réglage de chaque vue ; le thème, lui, est celui du profil)
                                     if AUTOFILL.swap(s.autofill, std::sync::atomic::Ordering::Relaxed) != s.autofill {
-                                        tabs.iter().chain(parked.iter().flat_map(|p| p.tabs.iter())).filter_map(|t| t.wv.as_ref()).for_each(engine_forms);
+                                        tabs.iter().chain(parked.iter().flat_map(|p| p.tabs.iter())).filter_map(|t| t.wv.as_ref()).chain(ai.convs.iter().chain(parked.iter().flat_map(|p| p.ai.convs.iter())).filter_map(|c| c.wv.as_ref())).for_each(engine_forms);
                                     }
                                     if s.adblock && !had_adblock && !ext_dir.join(UBOL).exists() {
                                         install_ext(proxy.clone(), UBOL.into(), ext_dir.clone());
@@ -2472,6 +2792,12 @@ fn main() {
                                         DRAWER.store(false, std::sync::atomic::Ordering::Relaxed);
                                         DRAWER_W.store(0, std::sync::atomic::Ordering::Relaxed);
                                         let _ = ui.load_html(&lang::ui(UI, "start"));
+                                        // la page du volet IA de cette fenêtre aussi : comme leur interface, celles des autres
+                                        // fenêtres restent dans l'ancienne langue. Son « ready » la redessine (une réponse
+                                        // d'Ollama en cours y reprend au morceau suivant)
+                                        if let Some(view) = &ai.view {
+                                            let _ = view.load_html(&lang::ui(ai::HTML, ""));
+                                        }
                                         return;
                                     }
                                 }
@@ -2492,22 +2818,31 @@ fn main() {
                                 // rectangle (région de fenêtre), la page reste visible autour au lieu d'une bande opaque
                                 unsafe {
                                     use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
-                                    // pas quand l'interface dessine elle-même la page (nouvel onglet, réglages, tiroir) : la découpe l'effacerait
-                                    let rgn = match v["r"].as_array().filter(|r| h > 0 && r.len() >= 4 && !panel && drawer_w() == 0.0) {
-                                        Some(r) => {
-                                            let k = win.scale_factor();
+                                    let r = v["r"].as_array().filter(|r| r.len() >= 4);
+                                    let (whole, aw) = (panel || drawer_w() > 0.0, ai_w(&win));
+                                    let rgn = ai::cut(h, aw, whole, r.is_some()).map(|left| {
+                                        let k = win.scale_factor();
+                                        // hauteur des barres même en plein écran (top() y vaut 0) : sinon, après F11, elles
+                                        // resteraient découpées hors de la fenêtre jusqu'à la fin de la notif
+                                        let strip = CreateRectRgn(0, 0, 100_000, ((TOP + FAVH.load(std::sync::atomic::Ordering::Relaxed) as f64) * k).ceil() as i32);
+                                        let mut parts = vec![];
+                                        if let Some(r) = r {
                                             let f = |i: usize| (r.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) * k).round() as i32;
-                                            // hauteur des barres même en plein écran (top() y vaut 0) : sinon, après F11, elles
-                                            // resteraient découpées hors de la fenêtre jusqu'à la fin de la notif
-                                            let strip = CreateRectRgn(0, 0, 100_000, ((TOP + FAVH.load(std::sync::atomic::Ordering::Relaxed) as f64) * k).ceil() as i32);
                                             let d = 2 * f(4); // r[4] : rayon des coins ; la région exclut ses bords droit et bas, d'où le +1
-                                            let pop = CreateRoundRectRgn(f(0), f(1), f(0) + f(2) + 1, f(1) + f(3) + 1, d, d);
-                                            let _ = CombineRgn(Some(strip), Some(strip), Some(pop), RGN_OR);
-                                            let _ = DeleteObject(pop.into());
-                                            Some(strip)
+                                            parts.push(CreateRoundRectRgn(f(0), f(1), f(0) + f(2) + 1, f(1) + f(3) + 1, d, d));
                                         }
-                                        None => None,
-                                    };
+                                        // volet IA ouvert : tout ce qui est à gauche de sa colonne (réglages, tiroir, liste de suggestions).
+                                        // shortcut: la liste de suggestions n'envoie pas son rectangle, elle est coupée au bord du volet ; lui faire envoyer `r` si ça gêne
+                                        if left {
+                                            let w = win.inner_size().to_logical::<f64>(k).width - 2.0 * border(&win) - aw;
+                                            parts.push(CreateRectRgn(0, 0, (w * k).floor() as i32, 100_000));
+                                        }
+                                        for part in parts {
+                                            let _ = CombineRgn(Some(strip), Some(strip), Some(part), RGN_OR);
+                                            let _ = DeleteObject(part.into());
+                                        }
+                                        strip
+                                    });
                                     let _ = SetWindowRgn(ui.hwnd(), rgn, true);
                                 }
                                 let _ = unsafe { SetWindowPos(ui.hwnd(), Some(if h > 0 { HWND_TOP } else { HWND_BOTTOM }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
@@ -2518,13 +2853,13 @@ fn main() {
                                 let h = v["h"].as_f64().unwrap_or(0.0).clamp(0.0, 120.0) as u32;
                                 let old = FAVH.swap(h, std::sync::atomic::Ordering::Relaxed);
                                 // tout de suite, à chaque image de l'animation de l'interface
-                                place(&ui, wv, panel, h < old);
+                                place(&ui, wv, &ai, panel, h < old);
                                 return;
                             }
                             "drawerw" => {
                                 let w = v["w"].as_f64().unwrap_or(0.0).clamp(0.0, 340.0) as u32;
                                 let old = DRAWER_W.swap(w, std::sync::atomic::Ordering::Relaxed);
-                                place(&ui, wv, panel, w < old);
+                                place(&ui, wv, &ai, panel, w < old);
                                 return;
                             }
                             // croix de la bande : l'icône de la barre d'adresse garde la reprise 3 minutes
@@ -2541,6 +2876,7 @@ fn main() {
                                     toast(&lang::t("La dernière session n'est plus proposée"));
                                 } else if let Some((urls, pinned, _)) = offer.take() {
                                     if let Some(i) = tabs.iter().position(|t| t.id == 1 && same_page(&t.url, &s.home)) {
+                                        audio::settle(); // onglet d'accueil détruit juste après un Ctrl+F : voir audio::settle
                                         tabs.remove(i);
                                         let _ = fs::remove_file(preview_of(1));
                                     }
@@ -2817,6 +3153,36 @@ fn main() {
                                 let _ = ui.evaluate_script(&format!("migrateDone({})", json!({"counts": counts, "locked": data.locked, "appbound": data.app_bound})));
                                 return;
                             }
+                            // bouton ✦ IA : ouvre ou ferme le volet de cette fenêtre, dont la page naît au premier usage. Jamais en
+                            // fenêtre privée (bouton caché) : rien à isoler ni à oublier
+                            "ai" if !private => {
+                                ai.open = !ai.open;
+                                if ai.open && ai.view.is_none() {
+                                    ai.view = Some(ai::make_view(&win, &mut ctx, &proxy, &args));
+                                }
+                                // comme au glisser du bord : ouvert, le volet se place et se montre avant que la page rétrécisse ;
+                                // fermé, la page s'élargit d'abord (sinon une image laisse voir le fond entre les deux)
+                                let old = set_ai_w(&win, &ai);
+                                let grows = AI_W.load(std::sync::atomic::Ordering::Relaxed) > old;
+                                if grows {
+                                    ai::place(&ai, ai_rect(&win));
+                                    ai::show(&ai, ai_w(&win) > 0.0);
+                                }
+                                place(&ui, wv, &ai, panel, !grows);
+                                save_ai(&dir, &ai, private);
+                                // fermé : le clavier revient à la page, comme à la fermeture du tiroir
+                                if !ai.open && let Some(w) = wv {
+                                    let _ = w.focus();
+                                }
+                            }
+                            // thème calculé de l'interface : gardé pour la page du volet (envoyé à son « ready ») et appliqué tout de suite
+                            "ai_theme" => {
+                                ai.theme = str_of("v");
+                                if let Some(view) = &ai.view {
+                                    let _ = view.evaluate_script(&format!("theme({})", json!(ai.theme)));
+                                }
+                                return;
+                            }
                             // tiroir Historique et cookies : la page se décale (layout), l'historique part une fois
                             "drawer" => {
                                 let on = v["open"].as_bool().unwrap_or(false);
@@ -2884,13 +3250,16 @@ fn main() {
                             }
                             "win_close" => {
                                 if parked.is_empty() {
+                                    save_ai(&dir, &ai, private);
                                     persist(&mut s, (!private).then_some(&tabs[..]), &groups, &hist, &cfg_path, &hist_path, false, offer_n(&offer) > 0);
+                                    audio::settle(); // sortie juste après un Ctrl+F : voir audio::settle
                                     *flow = ControlFlow::Exit;
                                     return;
                                 }
                                 winop = Some(WinOp::Close);
                             }
                             "restart" => {
+                                save_ai(&dir, &ai, private);
                                 persist(&mut s, (!private).then_some(&tabs[..]), &groups, &hist, &cfg_path, &hist_path, true, offer_n(&offer) > 0);
                                 // Le nouveau Volt attend lui-même que celui-ci ait libéré le profil (voir --restart dans main).
                                 // Après une mise à jour, ce chemin est celui du nouvel exe (l'ancien a été renommé).
@@ -2898,6 +3267,7 @@ fn main() {
                                     toast(&lang::te("Redémarrage impossible : {e}", e));
                                     return;
                                 }
+                                audio::settle(); // sortie juste après un Ctrl+F : voir audio::settle
                                 *flow = ControlFlow::Exit;
                                 return;
                             }
@@ -2979,6 +3349,7 @@ fn main() {
                         Some(a) => active = a,
                         // plus d'onglet : la fenêtre se ferme, et Volt avec elle si c'était la dernière
                         None if parked.is_empty() => {
+                            save_ai(&dir, &ai, private);
                             persist(&mut s, (!private).then_some(&tabs[..]), &groups, &hist, &cfg_path, &hist_path, false, offer_n(&offer) > 0);
                             *flow = ControlFlow::Exit;
                             return;
@@ -3044,13 +3415,23 @@ fn main() {
                         let _ = wv.set_memory_usage_level(if min || (game && t.id != active) { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
 
                     }
-                    // clavier resté dans une vue qu'on vient de cacher (onglet quitté, interface masquée par le plein écran) :
-                    // toutes ses touches s'y perdraient, F11 compris. Il va à l'interface si c'est elle qu'on regarde, sinon à
-                    // la fenêtre, qui lit F11 et Échap. Jamais à une page : elle recevrait la frappe destinée à la barre
-                    // d'adresse, ou à un autre site quand une page simule Ctrl+Tab.
+                    // volet IA : à droite de la page (et du panneau des réglages) ; caché en plein écran (ai_w vaut alors 0)
+                    // et fenêtre réduite. Taille d'abord, affichage ensuite, comme les onglets.
+                    let ai_on = ai.open && ai_w(&win) > 0.0 && !min;
+                    if ai_on {
+                        ai::place(&ai, ai_rect(&win));
+                    }
+                    ai::show(&ai, ai_on);
+                    // clavier resté dans une vue qu'on vient de cacher (onglet quitté, interface masquée par le plein écran,
+                    // volet IA fermé, conversation qui n'est plus montrée) : toutes ses touches s'y perdraient, F11 compris. Il
+                    // va à l'interface si c'est elle qu'on regarde, sinon à la fenêtre, qui lit F11 et Échap. Jamais à une
+                    // page : elle recevrait la frappe destinée à la barre d'adresse, ou à un autre site quand une page simule Ctrl+Tab.
                     let f = unsafe { GetFocus() };
                     let holds = |w: &WebView| !f.is_invalid() && (w.hwnd() == f || unsafe { IsChild(w.hwnd(), f) }.as_bool());
-                    if !min && ((!ui_on && holds(&ui)) || tabs.iter().any(|t| (t.id != active || panel) && t.wv.as_ref().is_some_and(|w| holds(w)))) {
+                    // une conversation montrée garde le clavier même avant d'avoir son emplacement (il arrive juste après)
+                    let shown = ai.shown();
+                    let ai_lost = (!ai_on && ai.view.as_ref().is_some_and(|w| holds(w))) || ai.convs.iter().any(|c| (!ai_on || !shown.contains(&c.id)) && c.wv.as_ref().is_some_and(|w| holds(w)));
+                    if !min && ((!ui_on && holds(&ui)) || ai_lost || tabs.iter().any(|t| (t.id != active || panel) && t.wv.as_ref().is_some_and(|w| holds(w)))) {
                         let _ = if panel { ui.focus() } else { ui.focus_parent() };
                     }
                 };
@@ -3058,7 +3439,7 @@ fn main() {
                     // pwfill : un formulaire de connexion est repéré ET le coffre a une entrée pour l'origine EXACTE de l'onglet
                     let has_fill = |t: &Tab| pw_forms.contains(&t.id) && vault::origin_of(&t.url).is_some_and(|o| !vault::for_origin(vault, &o).is_empty());
                     let list: Vec<Value> = tabs.iter().map(|t| json!({"id": t.id, "title": t.title, "url": t.url, "loading": t.loading, "audio": t.audio, "muted": t.muted, "asleep": t.wv.is_none(), "pinned": t.pinned, "foreign": t.foreign, "icon": t.icon, "blocked": t.blocked.len(), "zoom": (t.zoom * 100.0).round(), "tr": translate::can_relay(&t.url), "pwfill": has_fill(t), "ccfill": cc.is_some_and(|c| c.contains(&t.id)), "group": t.group})).collect();
-                    let _ = ui.evaluate_script(&format!("render({})", json!({"tabs": list, "groups": groups, "gedit": gedit, "active": active, "s": s, "max": win.is_maximized(), "private": private, "first": first, "fresh": fresh, "def": defaults::is_default(), "offer": offer, "ver": update::CURRENT, "staged": update::staged(), "lrestart": lang::engine(&s.lang, &sys) != elang})));
+                    let _ = ui.evaluate_script(&format!("render({})", json!({"tabs": list, "groups": groups, "gedit": gedit, "active": active, "s": s, "max": win.is_maximized(), "private": private, "ai": ai.open, "aiw": ai_w(&win), "first": first, "fresh": fresh, "def": defaults::is_default(), "offer": offer, "ver": update::CURRENT, "staged": update::staged(), "lrestart": lang::engine(&s.lang, &sys) != elang})));
                 };
                     layout(&tabs, active, panel, s.game_mode, minimized_at.is_some());
                     let edit = gedit.filter(|g| g.0 == win.id()).map_or(0, |g| g.1);
@@ -3072,12 +3453,17 @@ fn main() {
                 }
                 gedit = None;
             }
+            // fermeture de Volt, par toutes ses sorties (tao l'envoie en quittant la boucle) : l'Ollama que Volt a lancé s'arrête
+            Event::LoopDestroyed => ollama::shutdown(),
+            // file de messages vidée 300 ms au moins après un Ctrl+F : plus rien de dû au moteur (voir audio::settle)
+            Event::RedrawEventsCleared => audio::loop_ran(),
             _ => {}
         }
         // Opérations sur les fenêtres demandées pendant l'évènement : faites ici, quand plus rien n'emprunte la courante.
         match winop.take() {
             None => {}
             Some(WinOp::Close) => {
+                save_ai(&dir, &ai, private);
                 if !private {
                     remember_session(&mut s, &tabs, &groups, false, offer_n(&offer) > 0);
                     save(&s, &cfg_path);
@@ -3088,6 +3474,9 @@ fn main() {
                 }
                 let Some(mut gone) = parked.pop() else { return };
                 swap_win!(&mut gone); // `gone` porte maintenant la fenêtre fermée : détruite ici, vues comprises
+                // Ctrl+F de l'instant, dans n'importe quelle fenêtre (audio::settle). Pas de request_redraw, même après Alt+F4 :
+                // la vague de tao finit seule (mesuré : rendu suivant 3 à 5 ms après la destruction, fenêtres superposées ou non)
+                audio::settle();
                 drop(gone);
                 win.set_focus();
                 dirty = true;
@@ -3112,6 +3501,9 @@ fn main() {
                     None => None,
                 };
                 let src_empty = moved.is_some() && tabs.is_empty();
+                if src_empty {
+                    audio::settle(); // fenêtre de départ vidée, détruite ci-dessous avec ses vues : voir audio::settle
+                }
                 match op {
                     WinOp::Move { .. } => {
                         // fenêtre d'arrivée fermée entre-temps : l'onglet reste où il était
@@ -3124,6 +3516,7 @@ fn main() {
                         };
                         swap_win!(&mut parked[j]); // la courante est maintenant la fenêtre d'arrivée
                         if src_empty {
+                            save_ai(&dir, &parked[j].ai, parked[j].private); // ses conversations reviendront au lancement suivant
                             drop(parked.remove(j)); // la fenêtre de départ n'a plus d'onglet : elle se ferme
                         }
                     }
@@ -3134,6 +3527,7 @@ fn main() {
                         let mut p = Parked {
                             ui: u,
                             tabs: vec![],
+                            ai: ai::Panel::default(),
                             win: w,
                             active: 0,
                             panel: false,
@@ -3148,6 +3542,7 @@ fn main() {
                             drawer: false,
                             drawer_w: 0,
                             full: 0,
+                            ai_w: 0,
                         };
                         swap_win!(&mut p); // la courante est maintenant la nouvelle fenêtre
                         if !src_empty {
@@ -3378,5 +3773,25 @@ mod tests {
         // les favoris gardent leur format (pas d'heure)
         let f = Page { url: "https://c.fr".into(), title: "C".into(), icon: String::new(), folder: String::new() };
         assert_eq!(serde_json::to_string(&f).unwrap(), r#"{"url":"https://c.fr","title":"C"}"#);
+    }
+
+    /// Conversations revenues au démarrage, volet fermé (sans page) : leur fenêtre les réécrit, sinon une autre fenêtre
+    /// dont le volet a servi les effacerait d'ai.json pour de bon. Une fenêtre neuve qui n'a jamais ouvert le volet
+    /// n'écrit rien, ni une fenêtre privée.
+    #[test]
+    fn startup_conversations_are_kept() {
+        // dossier propre à ce test : ceux de ai.rs tournent en même temps, dans le même processus
+        let dir = std::env::temp_dir().join(format!("volt-ai-fenetres-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let s = ai::Saved { convs: vec![ai::SavedConv { provider: "claude".into(), title: "A".into(), url: "https://claude.ai/chat/abc".into(), ..Default::default() }], ..Default::default() };
+        let mut next_id = 0;
+        let boot = ai::Panel::from_saved(s.clone(), &mut next_id);
+        save_ai(&dir, &ai::Panel::default(), false); // fenêtre neuve (Ctrl+N)
+        save_ai(&dir, &boot, true);
+        assert!(!dir.join("ai.json").exists());
+        save_ai(&dir, &boot, false);
+        assert_eq!(ai::load(&dir), s);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

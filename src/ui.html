@@ -110,7 +110,8 @@ body:not(.max) #wmax .r,body.max #wmax .m{display:none}
 #url:focus{border-color:var(--a);box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 25%,transparent)}
 
 /* --- réglages --- */
-#panel{display:none;position:fixed;inset:var(--top,84px) 0 0 0;background:var(--bg)}
+/* à droite, il s'arrête au bord du volet IA (--aiw, posé par render) */
+#panel{display:none;position:fixed;inset:var(--top,84px) var(--aiw,0px) 0 0;background:var(--bg)}
 /* --- barre de favoris : Étagères (défaut), Ruban, Icônes ; maquettes dans designs/favoris --- */
 #favbar{position:relative;background:var(--bg3);border-bottom:1px solid var(--bg);container-type:inline-size}
 body.nofav #favbar{display:none}
@@ -185,6 +186,16 @@ body.nofav #favbar{display:none}
 #favbar .bt:disabled{opacity:.3;pointer-events:none}
 #favtoggle svg{transition:transform .2s}
 body.nofav #favtoggle svg{transform:rotate(180deg)}
+/* bouton ✦ IA (maquette volet-ia-v2) : le dernier de la barre de favoris, dans ses trois styles ; sa copie de la barre
+   d'adresse ne se montre que barre de favoris masquée ; aucun des deux en fenêtre privée (pas de volet) */
+.aib{height:24px;display:flex;align-items:center;gap:6px;padding:0 10px;margin-left:4px;border-radius:7px;flex:none;color:#fff;font-weight:600;
+  background:linear-gradient(90deg,#9b5cff,#6d7cff);box-shadow:0 0 0 1px #ffffff22 inset,0 2px 10px #9b5cff55;transition:filter .12s,box-shadow .12s}
+.aib:hover{filter:brightness(1.12)}
+.aib.on{box-shadow:0 0 0 2px #ffffffcc inset,0 2px 12px #9b5cff88}
+.aib svg{width:14px;height:14px}
+#bar .aib{display:none}
+body.nofav #bar .aib{display:flex}
+body.private .aib{display:none!important}
 /* gestion des favoris */
 .fm{display:flex;align-items:center;gap:8px}
 .fm .ico{width:28px;height:28px;font-size:20px;border-radius:6px;background:var(--bg3)}
@@ -253,6 +264,7 @@ input[type=text]:focus,select:focus{border-color:var(--a)}
 #toast.on{opacity:1;transform:none}
 /* vue normale : l'interface n'est que la bande du haut, le message se pose sur la barre d'adresse (sans z-index il restait caché dessous) */
 body:not(.panel):not(.drawer) #toast{bottom:auto;top:40px}
+body.panel #toast{right:calc(16px + var(--aiw,0px))} /* réglages ou nouvel onglet ouverts : à gauche du volet IA, pas dessous ; tiroir ouvert : à gauche de la fenêtre (règle du tiroir) */
 /* ===== thèmes ===== */
 html[data-theme="verre"]{--a:#7aa2ff;--bg:#0c0e1b;--bg2:rgba(255,255,255,.06);--bg3:rgba(255,255,255,.12);--tx:#eef1ff;--mu:#98a1c4;--r:16px}
 html[data-theme="verre"]{background:#0c0e1b}
@@ -671,10 +683,11 @@ html:not([data-theme=angulaire]) body:not(.nofav) #bar{border-bottom-color:trans
 #bvigs .vig .pen{position:absolute;top:8px;right:8px;z-index:4;width:30px;height:30px;border-radius:9px;background:#000a;color:#fff;display:grid;place-items:center;opacity:0;transition:opacity .15s}
 #bvigs .vig:hover .pen,#bvigs .vig:focus-within .pen{opacity:1}
 #bvigs .vig .pen svg{width:16px;height:16px}
-/* éditeur de vignette : recouvre l'écran (la page de favoris remplit déjà la fenêtre) */
-#ved{position:fixed;inset:0;z-index:30;background:#000b;display:grid;place-items:center}
+/* éditeur de vignette : recouvre l'écran (la page de favoris remplit déjà la fenêtre) ; sa boîte se centre à gauche du
+   volet IA (--aiw), dont la page passe devant l'interface */
+#ved{position:fixed;inset:0;padding-right:var(--aiw,0px);z-index:30;background:#000b;display:grid;place-items:center}
 #ved[hidden]{display:none}
-#ved .box{width:420px;max-width:92vw;background:var(--bg2);border:1px solid color-mix(in srgb,var(--tx) 14%,transparent);border-radius:16px;padding:22px}
+#ved .box{width:420px;max-width:calc((100vw - var(--aiw,0px)) * .92);background:var(--bg2);border:1px solid color-mix(in srgb,var(--tx) 14%,transparent);border-radius:16px;padding:22px}
 #ved h3{font-size:16px;margin-bottom:14px}
 #ved label,#ved .vedl{display:block;font-size:12px;color:var(--mu);margin:14px 0 6px}
 #ved input[type=text]{width:100%;height:38px;border-radius:10px;border:1px solid color-mix(in srgb,var(--tx) 14%,transparent);background:var(--bg);color:var(--tx);padding:0 12px;font:inherit;outline:0}
@@ -854,8 +867,9 @@ body.drawer #toast{right:auto;left:16px} /* à droite, il serait sous la page */
 .row.dl .bar{display:block;height:3px;margin-top:6px;border-radius:2px;background:linear-gradient(90deg,var(--a) var(--p),#8884 var(--p))}
 /* petite notif d'un téléchargement (compacte) : icône du fichier, nom, taille • état, barre fine ; une fois fini, un
    bouton dossier pour ouvrir l'emplacement et une croix pour le retirer. `body` : passe devant le fond des thèmes. */
-/* notif de téléchargement : en haut à droite, sous la barre des favoris, par-dessus la page (région, comme les menus) */
-body #toast.dl{display:flex;align-items:center;gap:10px;right:12px;width:300px;max-width:calc(100vw - 24px);padding:8px 6px 10px 12px;overflow:hidden;border-radius:12px;border:1px solid #ffffff14;border-left:1px solid #ffffff14;box-shadow:none}
+/* notif de téléchargement : en haut à droite, sous la barre des favoris, par-dessus la page (région, comme les menus) ;
+   à gauche du volet IA (--aiw) : sa région passe devant lui, elle couvrirait ses boutons */
+body #toast.dl{display:flex;align-items:center;gap:10px;right:calc(12px + var(--aiw,0px));width:300px;max-width:calc(100vw - 24px - var(--aiw,0px));padding:8px 6px 10px 12px;overflow:hidden;border-radius:12px;border:1px solid #ffffff14;border-left:1px solid #ffffff14;box-shadow:none}
 #toast.on.dl{pointer-events:auto}
 #toast.dl .dico{flex:none;width:22px;height:22px;color:var(--a)}
 #toast.dl .dico svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -1021,6 +1035,7 @@ body.drawer #toast.dl{max-width:300px}
   <button class="ib" id="star" title="Ajouter aux favoris (Ctrl+D)"><svg viewBox="0 0 24 24"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg></button>
   <button class="ib" id="game" title="Mode Jeu"><svg viewBox="0 0 24 24"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><rect x="2" y="6" width="20" height="12" rx="6"/></svg></button>
   <button class="ib" id="gear" title="Paramètres"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  <button class="aib" id="aibar" title="Assistants IA" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>IA</button>
 </div>
 
 <div id="favbar"></div>
@@ -1489,6 +1504,7 @@ function render(st){
   document.body.classList.toggle("private",!!st.private);$("#priv").hidden=!st.private;
   document.documentElement.dataset.theme=THEMES[S.theme]?S.theme:"volt";
   document.documentElement.style.setProperty("--a",S.accent);
+  aiThemeSync();
   if(st.active===want||!st.tabs.some(t=>t.id===want))want=0;
   const act=want||st.active;
   TB=st.tabs;drawTabs(st,act);
@@ -1500,6 +1516,11 @@ function render(st){
   if(dOpen&&dView==="ck")drawCmp();
   $("#star").classList.toggle("on",!!a&&S.favs.some(f=>f.url===a.url));
   renderFavbar();
+  // volet IA : bouton allumé (et dit enfoncé au lecteur d'écran) quand il est ouvert ; le panneau (réglages, favoris)
+  // s'arrête à son bord
+  aiOpen=!!st.ai;$$(".aib").forEach(b=>{b.classList.toggle("on",aiOpen);b.setAttribute("aria-pressed",aiOpen)});
+  // mouvement réduit : la notif de téléchargement saute au nouveau bord sans transitionend, sa découpe la suit ici
+  const aw=(st.aiw||0)+"px";if(document.documentElement.style.getPropertyValue("--aiw")!==aw){document.documentElement.style.setProperty("--aiw",aw);if(dlN&&RM.matches){dlOver.ok=0;dlOver()}}
   resumeOffer(st.offer||0);
   const ae=document.activeElement;
   if(!($("#s-favs").contains(ae)&&/INPUT|SELECT/.test(ae.tagName)))renderFavManager();
@@ -1650,6 +1671,15 @@ function dirIco(d){if(d.icon)return ico(d.icon,d.name);const s=h("span","ico fd"
 function fbIt(f){const b=h("button","it");b.append(fico(f),h("span",null,f.title||f.url));b.title=(f.title?f.title+"\n":"")+f.url;b.onclick=()=>send({cmd:"go",url:f.url});return b}
 // accès à tous les favoris : la page de favoris
 function fbAll(cls,txt){const b=h("button",cls);b.innerHTML=GRID+(txt?`<span>${txt}</span>`:"")+`<b>${S.favs.length}</b>`;b.title=T("Tous les favoris");b.onclick=()=>openSection("board");return b}
+// bouton ✦ IA, le dernier de la barre dans ses trois styles : ouvre ou ferme le volet IA de la fenêtre (« on » : ouvert)
+const SPARK='<svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
+let aiOpen=false,aiTheme="";
+function aiBtn(){const b=h("button","aib"+(aiOpen?" on":""));b.setAttribute("aria-pressed",aiOpen);b.innerHTML=SPARK;b.append(T("IA"));b.title=T("Assistants IA");b.onclick=()=>send({cmd:"ai"});return b}
+// couleurs calculées de l'interface (thème, accent) pour la page du volet IA, envoyées quand elles changent
+function aiThemeSync(){
+  const cs=getComputedStyle(document.documentElement),v=["--a","--bg","--bg2","--bg3","--tx","--mu","--r"].map(k=>k+":"+cs.getPropertyValue(k).trim()).join(";");
+  if(v!==aiTheme){aiTheme=v;send({cmd:"ai_theme",v})}
+}
 const fbStyle=()=>({ruban:1,icones:1})[S.favbar_style]?S.favbar_style:"etageres";
 const fbIn=d=>S.favs.filter(f=>f.folder===d.id);
 const fbLoose=()=>S.favs.filter(f=>!S.folders.some(d=>d.id===f.folder));
@@ -1704,7 +1734,7 @@ function fill(row,list,make){
   draw();
 }
 function etageres(fb){
-  const r1=h("div","fr"),area=h("div","fill");r1.append(area,fbAll("bt",T("Tout voir")));fb.replaceChildren(r1);
+  const r1=h("div","fr"),area=h("div","fill");r1.append(area,fbAll("bt",T("Tout voir")),aiBtn());fb.replaceChildren(r1);
   fill(area,[...S.folders,0,...fbLoose()],x=>{
     if(!x)return h("i","sep");
     if(x.url)return fbIt(x);
@@ -1733,7 +1763,7 @@ function etDir(fb,id){
 function ruban(fb,anim){
   const left=h("button","arr"),rail=h("div","rail"+(anim?" in":"")),right=h("button","arr");
   left.innerHTML=CHEV(0);right.innerHTML=CHEV(1);left.title=T("Défiler à gauche");right.title=T("Défiler à droite");
-  fb.replaceChildren(left,rail,right,fbAll("all"));
+  fb.replaceChildren(left,rail,right,fbAll("all"),aiBtn());
   const d=S.folders.find(d=>d.id===openDir);
   if(d){
     fb.classList.add("open");fb.style.setProperty("--c",dcol(d));
@@ -1750,7 +1780,7 @@ function ruban(fb,anim){
 function icones(fb,anim){
   const area=h("div","area"),lab=h("div","lab"),pg=h("div","pgn"),prev=h("button","bt"),next=h("button","bt"),num=h("em");
   prev.innerHTML=CHEV(0);next.innerHTML=CHEV(1);prev.title=T("Page précédente");next.title=T("Page suivante");pg.append(prev,num,next);
-  fb.replaceChildren(area,lab,pg,fbAll("all"));
+  fb.replaceChildren(area,lab,pg,fbAll("all"),aiBtn());
   const open=S.folders.find(d=>d.id===openDir),loose=fbLoose();
   const idle=()=>open?[open.name,T("{n} favoris dépliés · Échap pour replier",{n:fbIn(open).length})]:[T("{n} dossiers",{n:S.folders.length})+" · "+T("{n} favoris",{n:loose.length}),""];
   const say=(a,b,isIdle)=>{lab.className="lab"+(isIdle?" idle":"");lab.replaceChildren(h("b",null,a),h("span",null,b))};
@@ -2425,7 +2455,7 @@ function tasks(l){
   $("#tksum").textContent=T("{n} processus",{n:l.length})+" · "+T("{x} Mo",{x:fmt(l.reduce((s,p)=>s+p.ram,0))});
   $("#tklist").replaceChildren(...l.map(p=>{
     const r=h("div","row tk"),tx=h("div"),free=p.tabs.filter(t=>!t.shown).map(t=>t.id);
-    const name=p.tabs.length?p.tabs.map(t=>t.title).join(" · "):p.ui?T("Interface de Volt"):TKIND[p.kind]||T("Extension ou page en réserve");
+    const name=p.tabs.length||p.convs.length?[...p.tabs.map(t=>t.title),...p.convs.map(c=>T("Volet IA : {x}",{x:c}))].join(" · "):p.ui?T("Interface de Volt"):p.panel?T("Volet IA"):TKIND[p.kind]||T("Extension ou page en réserve");
     tx.append(h("b",null,name),h("small",null,(p.tabs.length>1?T("{n} onglets dans le même processus",{n:p.tabs.length})+" · ":"")+T("processus {x}",{x:p.pid})));
     tx.title=name;
     r.append(tx,h("span","n",T("{x} Mo",{x:fmt(p.ram)})),h("span","n",p.cpu==null?"…":T("{x} %",{x:p.cpu.toLocaleString(LOC,{maximumFractionDigits:1})})));
@@ -2525,6 +2555,7 @@ $("#keylist").replaceChildren(...KEYS.map(([k,l])=>{const r=document.createEleme
 $$("section:not(#s-home,#s-board,#s-hello)").forEach(sec=>{const b=document.createElement("button");b.className="crumb";b.innerHTML='<svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>'+T("Réglages");b.onclick=()=>openSection("home");sec.prepend(b)});
 $("#star").onclick=()=>window.ipc.postMessage("cd");
 $("#favtoggle").onclick=()=>save({favbar:!S.favbar});
+$("#aibar").onclick=()=>send({cmd:"ai"});
 $("#favbar").oncontextmenu=e=>{e.preventDefault();openSection("favs")};
 addEventListener("resize",()=>{if(S.favs)renderFavbar();if(panel&&cur==="board"){drawVigs();sizeVigs()}}); // largeur changée : « +N », pages, et durée/longueur du défilement
 $("#newdir").onclick=()=>{S.folders.push({id:Date.now().toString(36),name:T("Dossier"),color:"",icon:"📁"});save({folders:S.folders})};
@@ -2749,6 +2780,9 @@ function dlDraw(){
 }
 $("#toast").onmouseenter=()=>clearTimeout(tt); // tant que la souris est dessus, la notif reste
 $("#toast").onmouseleave=()=>{if(dlN){clearTimeout(tt);tt=setTimeout(dlHide,2000)}}; // souris partie : courte grâce puis elle s'efface
+// notif arrivée à sa place (apparition, volet IA ouvert, fermé ou élargi : `right` suit --aiw, animé) : sa découpe la suit ;
+// restée à l'ancienne place, elle couperait la notif et laisserait un rectangle vide devant la page ou le volet
+$("#toast").ontransitionend=e=>{if(dlN&&e.target===e.currentTarget&&e.propertyName==="right"){dlOver.ok=0;dlOver()}};
 function drawDls(){
   const act=DLS.filter(d=>d.state===0).length;
   $("#dlsum").textContent=DLS.length?T("{n} fichier|{n} fichiers",{n:DLS.length})+(act?" · "+T("{n} en cours",{n:act}):""):T("Aucun téléchargement pour l'instant");

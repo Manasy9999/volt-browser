@@ -2,8 +2,9 @@
 // dictionnaire src/lang/<code>.json (clé = texte français, valeur = traduction) embarqué par build.rs : ajouter une
 // langue, c'est ajouter ce fichier, rien d'autre. Clés réservées : « @langue » (son nom, pour le réglage) et « @mots »
 // (ses petits mots courants, qui font reconnaître une page écrite dans cette langue : translate.rs).
-// Ajouter un texte : `lang::t("…")` dans le Rust, `T("…")` dans le script de ui.html (le HTML statique est traduit tout
-// seul), et sa traduction dans chaque dictionnaire : le test `every_text_is_translated` échoue tant qu'elle manque.
+// Ajouter un texte : `lang::t("…")` dans le Rust, `T("…")` dans le script de ui.html ou de ai.html (le HTML statique
+// est traduit tout seul), et sa traduction dans chaque dictionnaire : le test `every_text_is_translated` échoue tant
+// qu'elle manque.
 use std::{collections::HashMap, sync::RwLock};
 
 use serde_json::json;
@@ -11,7 +12,7 @@ use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName, 
 
 // (code, contenu du fichier) de chaque dictionnaire : liste générée par build.rs
 const DICTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/langs.rs"));
-// Ligne de ui.html que `ui` remplace ; laissée telle quelle, l'interface est en français.
+// Ligne de ui.html et de ai.html que `ui` remplace ; laissée telle quelle, la page est en français.
 const UI_LANG: &str = r#"const LANG={code:"fr",dict:{},list:[],go:""};"#;
 const FR_WORDS: &str = "le les des et du une est dans pour qui pas sur au aux avec ce cette il elle nous vous sont mais ou par plus son ses leur été";
 
@@ -128,6 +129,7 @@ mod tests {
     fn page_gets_its_language() {
         // les tests tournent en français (aucun `set`) : texte source, dictionnaire vide, langues proposées
         assert!(crate::UI.contains(UI_LANG), "la ligne `const LANG=…` de ui.html a changé : `ui` ne la remplace plus");
+        assert!(crate::ai::HTML.contains(UI_LANG), "la ligne `const LANG=…` de ai.html a changé : `ui` ne la remplace plus");
         let p = ui(crate::UI, "start");
         assert!(!p.contains(UI_LANG) && p.contains(r#""code":"fr""#) && p.contains(r#""go":"start""#) && p.contains(r#"["en","English"]"#));
         assert_eq!((code(), t("Fermer"), te("Échec : {e}", 5)), ("fr", "Fermer".into(), "Échec : 5".into()));
@@ -251,19 +253,26 @@ mod tests {
         v.iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(p).unwrap())).collect()
     }
 
-    fn script() -> (&'static str, &'static str) {
-        crate::UI.split_once("<body").unwrap().1.split_once("<script>").unwrap()
+    /// Pages de l'interface : (nom, HTML statique du corps, script). La balise du script peut porter des attributs
+    /// (`<script nonce="volt">` dans ai.html).
+    fn pages() -> [(&'static str, &'static str, &'static str); 2] {
+        [("ui.html", crate::UI), ("ai.html", crate::ai::HTML)].map(|(name, page)| {
+            let (body, js) = page.split_once("<body").unwrap().1.split_once("<script").unwrap();
+            (name, body, js.split_once('>').unwrap().1)
+        })
     }
 
     /// Garde contre les oublis : chaque texte de l'interface (HTML statique, `T("…")` du script, `t("…")` du Rust) a sa
     /// traduction dans chaque dictionnaire. Le message d'échec donne les clés à ajouter, prêtes à copier.
     #[test]
     fn every_text_is_translated() {
-        let (body, js) = script();
-        let mut texts = html_texts(body);
-        let strings = js_strings(js);
-        assert!(strings.iter().all(|s| !s.1 || !s.0.contains('\u{1}')), "T(`…${{x}}…`) : la clé doit être un texte fixe, écris T(\"… {{x}} …\",{{x}})");
-        texts.extend(strings.into_iter().filter(|s| s.1).map(|s| s.0));
+        let mut texts = vec![];
+        for (name, body, js) in pages() {
+            texts.extend(html_texts(body));
+            let strings = js_strings(js);
+            assert!(strings.iter().all(|s| !s.1 || !s.0.contains('\u{1}')), "{name} : T(`…${{x}}…`) : la clé doit être un texte fixe, écris T(\"… {{x}} …\",{{x}})");
+            texts.extend(strings.into_iter().filter(|s| s.1).map(|s| s.0));
+        }
         texts.extend(rust_sources().iter().flat_map(|(_, src)| rust_texts(src)));
         assert!(texts.len() > 400, "extraction des textes en panne : {} trouvés", texts.len());
         assert!(!DICTS.is_empty());
@@ -303,13 +312,12 @@ mod tests {
             }
             text.trim().to_string()
         };
-        // script : chaîne hors de T() qui porte un accent français ou un texte déjà au dictionnaire
-        let mut bad: Vec<String> = js_strings(script().1)
+        // scripts : chaîne hors de T() qui porte un accent français ou un texte déjà au dictionnaire
+        let mut bad: Vec<String> = pages()
             .into_iter()
-            .filter(|s| !s.1)
-            .map(|s| visible(&s.0))
-            .filter(|t| t.chars().any(|c| "àâäçéèêëîïôöùûüÿœÀÂÇÉÈÊÎÔÛŒ«»".contains(c)) || dicts.iter().any(|d| d.get(t).is_some_and(|v| v != t)))
-            .map(|t| format!("ui.html : « {t} » hors de T(\"…\")"))
+            .flat_map(|(name, _, js)| js_strings(js).into_iter().filter(|s| !s.1).map(move |s| (name, visible(&s.0))))
+            .filter(|(_, t)| t.chars().any(|c| "àâäçéèêëîïôöùûüÿœÀÂÇÉÈÊÎÔÛŒ«»".contains(c)) || dicts.iter().any(|d| d.get(t).is_some_and(|v| v != t)))
+            .map(|(name, t)| format!("{name} : « {t} » hors de T(\"…\")"))
             .collect();
         // Rust : un toast reçoit un texte déjà traduit
         bad.extend(rust_sources().iter().filter(|(_, src)| src.contains("toast(\"") || src.contains("Toast(\"")).map(|(name, _)| format!("{name} : toast(\"…\") en clair, écris toast(&lang::t(\"…\"))")));

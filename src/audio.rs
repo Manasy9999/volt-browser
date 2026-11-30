@@ -1,4 +1,6 @@
-// Son par onglet (détection « joue de l'audio », sourdine), plein écran et icône du site, via l'API WebView2.
+// Son par onglet (détection « joue de l'audio », sourdine), plein écran, icône du site, fenêtres demandées par les pages
+// et fenêtres de connexion du volet IA, via l'API WebView2.
+use std::{cell::Cell, time::{Duration, Instant}};
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler, NewWindowRequestedEventHandler, SetPermissionStateCompletedHandler,
@@ -12,6 +14,7 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F11, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage};
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
 
@@ -116,6 +119,54 @@ pub fn watch_new_window(wv: &WebView, f: impl Fn(String, bool) + 'static) {
     let _ = unsafe { wv.webview().add_NewWindowRequested(&h, &mut token) };
 }
 
+/// Fenêtres de connexion connues (Google, Microsoft, OpenAI, Apple, xAI, X, GitHub) : un hôte, ou un hôte et le début
+/// d'un chemin.
+const LOGIN: [&str; 8] = ["accounts.google.com", "login.microsoftonline.com", "login.live.com", "auth.openai.com", "appleid.apple.com", "accounts.x.ai", "x.com/i/oauth2", "github.com/login"];
+
+/// `url` (https) mène à une fenêtre de connexion connue.
+fn is_login(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    LOGIN.iter().any(|p| rest.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#'])))
+}
+
+/// Fenêtre laissée au moteur, qui garde son lien avec la page (`window.opener`), sur un geste de l'utilisateur seulement
+/// (sans lui, une page ouvrirait en boucle de vraies fenêtres, un faux écran de connexion par exemple, qu'un onglet
+/// bloque) : une connexion connue, une fenêtre que la page dimensionne ou place (`sized`, ce que font les connexions par
+/// fenêtre), ou qu'elle ouvre vide pour la diriger ensuite (`about:blank`, comme MSAL).
+fn engine_window(url: &str, user: bool, sized: bool) -> bool {
+    user && (is_login(url) || sized || url == "about:blank")
+}
+
+/// Nouvelle fenêtre demandée par une conversation de site du volet IA. Une connexion ouverte sur un geste (voir
+/// `engine_window`) s'ouvre en vraie fenêtre surgissante du moteur : la page garde `window.opener`, la connexion lui
+/// revient et la fenêtre se ferme seule. Le reste ne s'ouvre pas tout seul : `f(adresse, voulu)` décide, comme pour
+/// `watch_new_window`.
+pub fn watch_new_window_login(wv: &WebView, f: impl Fn(String, bool) + 'static) {
+    let h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(a) = args else { return Ok(()) };
+        let (mut uri, mut user, mut sized, mut placed) = (PWSTR::null(), BOOL(0), BOOL(0), BOOL(0));
+        unsafe {
+            a.Uri(&mut uri)?;
+            a.IsUserInitiated(&mut user)?;
+            if let Ok(w) = a.WindowFeatures() {
+                let _ = w.HasSize(&mut sized);
+                let _ = w.HasPosition(&mut placed);
+            }
+        }
+        let uri = take_pwstr(uri);
+        let engine = engine_window(&uri, user.as_bool(), sized.as_bool() || placed.as_bool());
+        // wry, sans gestionnaire à lui, répond « pris en charge » (refusé, wry-0.57.3 src/webview2/mod.rs:887-889) ; ce
+        // gestionnaire, ajouté après le sien, est appelé après lui (ordre d'ajout, à vérifier sur le banc) : sa réponse compte
+        unsafe { a.SetHandled(!engine)? };
+        if !engine {
+            f(uri, user.as_bool());
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    let _ = unsafe { wv.webview().add_NewWindowRequested(&h, &mut token) };
+}
+
 /// Appelle `f(facteur)` quand le zoom de la page change (Ctrl + molette, Ctrl + / −) ; 1.0 = 100 %.
 pub fn watch_zoom(wv: &WebView, f: impl Fn(f64) + 'static) {
     let h = ZoomFactorChangedEventHandler::create(Box::new(move |sender, _| {
@@ -142,13 +193,71 @@ pub fn engine_defaults(wv: &WebView) {
 }
 
 /// Ctrl+F : barre de recherche du moteur sur cette page (compteur, suivant, précédent). Son propre raccourci n'ouvre
-/// rien dans une vue intégrée : on la demande nous-mêmes. Lancée sans texte, elle s'affiche et attend la saisie.
+/// rien dans une vue intégrée : on la demande nous-mêmes. Lancée sans texte, elle s'affiche et attend la saisie. Déjà
+/// ouverte, elle est fermée d'abord : relancée telle quelle, elle ne reprend pas le clavier (la frappe irait à la page).
 pub fn find(wv: &WebView) {
     unsafe {
         let (Ok(w), Ok(env)) = (wv.webview().cast::<ICoreWebView2_28>(), wv.environment().cast::<ICoreWebView2Environment15>()) else { return };
         let (Ok(f), Ok(o)) = (w.Find(), env.CreateFindOptions()) else { return };
+        // shortcut: rouverte, la barre est vide (le texte tapé est perdu : le moteur ne le donne pas, Chrome le garde) ; à
+        // revoir si WebView2 rend le clavier à sa barre ouverte, ou donne le texte cherché
+        let _ = f.Stop();
         let _ = f.Start(&o, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))));
+        FIND_AT.set(Some(Instant::now()));
     }
+}
+
+// dernier `find`, toutes vues confondues, tant que le moteur attend pour lui la boucle de messages de Volt (effacé par
+// loop_ran ou settle)
+thread_local!(static FIND_AT: Cell<Option<Instant>> = const { Cell::new(None) });
+// Après Find().Start, le moteur ne finit de monter sa barre de recherche que si la boucle de messages de Volt tourne : une
+// vue détruite avant fait planter tout le moteur (plus aucune vue en vie), même 200 ms après si la boucle n'a pas tourné, et
+// Find().Stop() n'y change rien. Mesuré (WebView2 158) : 5 ms de boucle ne suffisent pas, 10 à 20 ms si. D'où un délai, et
+// non la fin du Start : FindStartCompletedHandler n'est jamais appelé pour une barre ouverte sans texte (rien en 2 s). Marge
+// large, on ne l'attend que pour une vue détruite juste après un Ctrl+F : FIND_SETTLE après le `find`, et FIND_PUMP au moins
+// tant que la boucle n'a pas tourné passé ce délai (évènements gardés par tao pendant un menu ou la naissance d'une fenêtre,
+// rejoués d'affilée : « cf », 2 000 « cd » puis « cw » font 500 ms sans boucle et tuaient le moteur).
+const FIND_SETTLE: Duration = Duration::from_millis(300);
+const FIND_PUMP: Duration = Duration::from_millis(50);
+
+/// Temps de boucle dû au moteur à `now`, après un `find` lancé à `at` et pas encore suivi d'un tour de boucle passé
+/// FIND_SETTLE.
+fn settle_left(at: Option<Instant>, now: Instant) -> Option<Duration> {
+    at.map(|a| (a + FIND_SETTLE).saturating_duration_since(now).max(FIND_PUMP))
+}
+
+/// `find` lancé à `at` encore dû au moteur après un tour de boucle à `now` : s'il date de moins de FIND_SETTLE. Un tour
+/// n'est qu'une file vidée une fois, pas le temps de boucle que le moteur attend : tao en finit un dès la fin d'évènements
+/// rejoués d'affilée (find + 73 ms mesurés, après « cf » et 300 « cd »).
+fn due_after_loop(at: Option<Instant>, now: Instant) -> Option<Instant> {
+    at.filter(|a| now.saturating_duration_since(*a) < FIND_SETTLE)
+}
+
+/// Tour de la boucle de messages de Volt (RedrawEventsCleared : tao ne l'émet qu'une fois sa file de messages vidée).
+pub fn loop_ran() {
+    FIND_AT.set(due_after_loop(FIND_AT.get(), Instant::now()));
+}
+
+/// Avant de détruire une vue (onglet, conversation, fenêtre, sortie de Volt) : après un `find` qui attend encore la boucle de
+/// messages, la fait tourner le temps dû (settle_left), comme une boîte de dialogue. Les évènements de Volt arrivés entre-temps
+/// attendent la fin du traitement en cours (tao les garde pour après). Seulement pendant un évènement de fenêtre, de Volt ou
+/// du tic : dans MainEventsCleared ou LoopDestroyed, tao plante si son réveil (WaitUntil) arrive pendant la boucle. Dans un
+/// évènement de fenêtre, la boucle prend le WM_PAINT sur lequel tao finit sa vague : le redemander (request_redraw), sinon
+/// tao attend le message suivant (sortie par Alt+F4 : jusqu'à 25 s mesurées).
+pub fn settle() {
+    let Some(d) = settle_left(FIND_AT.get(), Instant::now()) else { return };
+    let (end, mut msg) = (Instant::now() + d, MSG::default());
+    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|l| !l.is_zero()) {
+        unsafe {
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else {
+                MsgWaitForMultipleObjects(None, false, left.as_millis() as u32 + 1, QS_ALLINPUT);
+            }
+        }
+    }
+    FIND_AT.set(None); // boucle faite : plus rien de dû
 }
 
 /// Dossier où le profil de cette vue enregistre les téléchargements.
@@ -216,5 +325,44 @@ pub fn forget_permission(wv: &WebView, kind: i32, site: &str) {
 pub fn set_muted(wv: &WebView, muted: bool) {
     if let Ok(w) = wv8(wv) {
         let _ = unsafe { w.SetIsMuted(muted) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_windows_stay_with_the_engine() {
+        for u in ["https://accounts.google.com/o/oauth2/v2/auth?client_id=1", "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "https://login.live.com/oauth20_authorize.srf", "https://auth.openai.com/authorize?x=1", "https://appleid.apple.com/auth/authorize", "https://accounts.x.ai/sign-in", "https://x.com/i/oauth2/authorize?x=1", "https://github.com/login/oauth/authorize", "https://github.com/login"] {
+            assert!(is_login(u), "{u}");
+        }
+        // hôte imité, page ordinaire du même site, http, connexion du site lui-même (elle reste dans la vue)
+        for u in ["http://accounts.google.com/", "https://accounts.google.com.example.net/", "https://example.net/accounts.google.com/", "https://github.com/loginx", "https://github.com/anthropics", "https://x.com/home", "https://claude.ai/login", "about:blank", ""] {
+            assert!(!is_login(u), "{u}");
+        }
+        // connexion connue, fenêtre dimensionnée ou vide (MSAL) : au moteur sur un geste seulement ; lien ordinaire : jamais
+        assert!(engine_window("https://accounts.google.com/x", true, false) && !engine_window("https://accounts.google.com/x", false, false));
+        assert!(engine_window("https://connexion.example.net/", true, true) && !engine_window("https://connexion.example.net/", false, true));
+        assert!(engine_window("about:blank", true, false) && !engine_window("about:blank", false, false));
+        assert!(!engine_window("https://github.com/anthropics", true, false));
+    }
+
+    #[test]
+    fn view_closed_after_find_waits_for_the_engine() {
+        let t = Instant::now();
+        assert_eq!(settle_left(None, t), None); // aucune recherche : rien à attendre
+        assert_eq!(settle_left(Some(t), t), Some(FIND_SETTLE)); // « cf » puis « cw » d'un coup : tout le délai
+        assert_eq!(settle_left(Some(t), t + Duration::from_millis(100)), Some(FIND_SETTLE - Duration::from_millis(100)));
+        // boucle pas tournée depuis (« cf », 2 000 « cd » puis « cw » rejoués d'affilée par tao) : FIND_PUMP, même bien après
+        assert_eq!(settle_left(Some(t), t + FIND_SETTLE), Some(FIND_PUMP));
+        assert_eq!(settle_left(Some(t), t + Duration::from_secs(2)), Some(FIND_PUMP));
+        // tour de boucle dans les FIND_SETTLE qui suivent le `find` (juste après, ou à la fin de « cf » et 300 « cd »
+        // rejoués d'affilée par tao) : encore dû ; FIND_SETTLE après : plus rien
+        assert_eq!(due_after_loop(Some(t), t + Duration::from_millis(10)), Some(t));
+        assert_eq!(due_after_loop(Some(t), t + Duration::from_millis(80)), Some(t));
+        assert_eq!(due_after_loop(Some(t), t + FIND_SETTLE - Duration::from_millis(1)), Some(t));
+        assert_eq!(due_after_loop(Some(t), t + FIND_SETTLE), None);
+        assert_eq!(due_after_loop(None, t), None);
     }
 }
