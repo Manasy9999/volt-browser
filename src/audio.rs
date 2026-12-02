@@ -1,10 +1,10 @@
 // Son par onglet (détection « joue de l'audio », sourdine), plein écran, icône du site, fenêtres demandées par les pages
-// et fenêtres de connexion du volet IA, via l'API WebView2.
+// (celles de connexion laissées au moteur), via l'API WebView2.
 use std::{cell::Cell, time::{Duration, Instant}};
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler, NewWindowRequestedEventHandler, SetPermissionStateCompletedHandler,
-    WebMessageReceivedEventHandler, ZoomFactorChangedEventHandler,
+    WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, COREWEBVIEW2_PERMISSION_KIND,
         COREWEBVIEW2_PERMISSION_STATE, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
@@ -100,25 +100,6 @@ pub fn watch_icon(wv: &WebView, f: impl Fn(String) + 'static) {
     let _ = unsafe { w.add_FaviconChanged(&h, &mut token) };
 }
 
-/// La page demande une nouvelle fenêtre : rien ne s'ouvre tout seul, `f(adresse, voulu)` décide. `voulu` : la demande
-/// vient d'un geste de l'utilisateur (clic sur un lien) et non d'un script lancé tout seul (fenêtre surgissante).
-pub fn watch_new_window(wv: &WebView, f: impl Fn(String, bool) + 'static) {
-    let h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
-        if let Some(a) = args {
-            let (mut uri, mut user) = (PWSTR::null(), BOOL(0));
-            unsafe {
-                a.Uri(&mut uri)?;
-                a.IsUserInitiated(&mut user)?;
-                a.SetHandled(true)?;
-            }
-            f(take_pwstr(uri), user.as_bool());
-        }
-        Ok(())
-    }));
-    let mut token = 0i64;
-    let _ = unsafe { wv.webview().add_NewWindowRequested(&h, &mut token) };
-}
-
 /// Fenêtres de connexion connues (Google, Microsoft, OpenAI, Apple, xAI, X, GitHub) : un hôte, ou un hôte et le début
 /// d'un chemin.
 const LOGIN: [&str; 8] = ["accounts.google.com", "login.microsoftonline.com", "login.live.com", "auth.openai.com", "appleid.apple.com", "accounts.x.ai", "x.com/i/oauth2", "github.com/login"];
@@ -137,11 +118,12 @@ fn engine_window(url: &str, user: bool, sized: bool) -> bool {
     user && (is_login(url) || sized || url == "about:blank")
 }
 
-/// Nouvelle fenêtre demandée par une conversation de site du volet IA. Une connexion ouverte sur un geste (voir
-/// `engine_window`) s'ouvre en vraie fenêtre surgissante du moteur : la page garde `window.opener`, la connexion lui
-/// revient et la fenêtre se ferme seule. Le reste ne s'ouvre pas tout seul : `f(adresse, voulu)` décide, comme pour
-/// `watch_new_window`.
-pub fn watch_new_window_login(wv: &WebView, f: impl Fn(String, bool) + 'static) {
+/// Nouvelle fenêtre demandée par une page (onglet, ou conversation de site du volet IA). Une connexion ouverte sur un
+/// geste (voir `engine_window`) s'ouvre en vraie fenêtre surgissante du moteur : la page garde `window.opener`, la
+/// connexion lui revient et la fenêtre se ferme seule (Google sur claude.ai, Star Citizen : coupées de leur page dans
+/// un onglet, elles restaient bloquées ou vides). Le reste ne s'ouvre pas tout seul : `f(adresse, voulu)` décide ;
+/// `voulu` : la demande vient d'un geste de l'utilisateur (clic sur un lien), pas d'un script lancé tout seul.
+pub fn watch_new_window(wv: &WebView, f: impl Fn(String, bool) + 'static) {
     let h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(a) = args else { return Ok(()) };
         let (mut uri, mut user, mut sized, mut placed) = (PWSTR::null(), BOOL(0), BOOL(0), BOOL(0));
@@ -165,6 +147,17 @@ pub fn watch_new_window_login(wv: &WebView, f: impl Fn(String, bool) + 'static) 
     }));
     let mut token = 0i64;
     let _ = unsafe { wv.webview().add_NewWindowRequested(&h, &mut token) };
+}
+
+/// La page se ferme elle-même (`window.close()`, permis à une page ouverte par un script ou seule dans son historique,
+/// souvent à la fin d'une connexion) : wry a déjà détruit sa vue, `f()` doit retirer ce qui la montrait, sinon il reste vide.
+pub fn watch_close(wv: &WebView, f: impl Fn() + 'static) {
+    let h = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        f();
+        Ok(())
+    }));
+    let mut token = 0i64;
+    let _ = unsafe { wv.webview().add_WindowCloseRequested(&h, &mut token) };
 }
 
 /// Appelle `f(facteur)` quand le zoom de la page change (Ctrl + molette, Ctrl + / −) ; 1.0 = 100 %.

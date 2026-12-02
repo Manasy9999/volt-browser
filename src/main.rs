@@ -382,6 +382,7 @@ enum Ev {
     Blocked(u32, String), // fenêtre demandée par la page sans geste de l'utilisateur
     Zoom(u32, f64),
     Bg(u32), // Ctrl+clic ou clic molette sur un lien de cet onglet, ou de cette conversation du volet IA
+    Closed(u32), // la page de cet onglet s'est fermée elle-même (window.close()) : sa vue n'existe plus
     Dls,     // la liste des téléchargements a changé (dl.rs)
     DlAsk(u32), // un téléchargement de cet onglet attend qu'on demande où l'enregistrer
     DlNote(u32, u32), // onglet, téléchargement : il vient de commencer ou de finir, à signaler par la petite notif
@@ -416,7 +417,7 @@ impl Ev {
     fn dest(&self, asked: WindowId, front: WindowId) -> Dest {
         match self {
             Ev::Ui(w, _) | Ev::Key(Src::Win(w), _) | Ev::Ai(w, _) | Ev::AiModels(w, _) => Dest::Win(*w),
-            Ev::Key(Src::Tab(t), _) | Ev::Title(t, _) | Ev::Load(t, ..) | Ev::Url(t, _) | Ev::Audio(t, _) | Ev::Icon(t, _) | Ev::Blocked(t, _) | Ev::Zoom(t, _) | Ev::Bg(t) | Ev::DlAsk(t) | Ev::DlNote(t, _) | Ev::SignTab(t, ..) | Ev::SignReady(t) | Ev::SignSigs(t, _) | Ev::Fullscreen(t, _) | Ev::State(t, _) | Ev::Lang(t, ..) | Ev::PwForm(t) | Ev::PwSave(t, _) | Ev::Card(t, ..) | Ev::CardTarget(t, _) | Ev::Open(Some(t), _) | Ev::AiChunk(t, ..) | Ev::AiDone(t, _) | Ev::Conv(t, _) => Dest::Tab(*t),
+            Ev::Key(Src::Tab(t), _) | Ev::Title(t, _) | Ev::Load(t, ..) | Ev::Url(t, _) | Ev::Audio(t, _) | Ev::Icon(t, _) | Ev::Blocked(t, _) | Ev::Zoom(t, _) | Ev::Bg(t) | Ev::Closed(t) | Ev::DlAsk(t) | Ev::DlNote(t, _) | Ev::SignTab(t, ..) | Ev::SignReady(t) | Ev::SignSigs(t, _) | Ev::Fullscreen(t, _) | Ev::State(t, _) | Ev::Lang(t, ..) | Ev::PwForm(t) | Ev::PwSave(t, _) | Ev::Card(t, ..) | Ev::CardTarget(t, _) | Ev::Open(Some(t), _) | Ev::AiChunk(t, ..) | Ev::AiDone(t, _) | Ev::Conv(t, _) => Dest::Tab(*t),
             Ev::Cmd(_) | Ev::Sign(_) | Ev::Perms(_) | Ev::Tasks(_) | Ev::Cookies(_) | Ev::Hello(..) | Ev::Vicon(..) | Ev::Toast(_) | Ev::ExtFolder(_) | Ev::Update(_) => Dest::Win(asked),
             Ev::Open(None, _) | Ev::Raise => Dest::Win(front),
             Ev::Exts(_) | Ev::ExtChanged | Ev::Cpu(_) | Ev::Dls => Dest::Here,
@@ -1092,7 +1093,8 @@ fn make_tab(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, id: 
     cards::watch_frames(&wv, id, move |m| {
         let _ = p12.send_event(Ev::Card(id, m.to_string(), false));
     });
-    // nouvelle fenêtre demandée par la page : ouverte si elle vient d'un clic, bloquée (et signalée) sinon
+    // nouvelle fenêtre demandée par la page : connexion sur un geste laissée au moteur (voir audio::watch_new_window),
+    // autre lien cliqué dans un onglet, fenêtre d'un script sans geste bloquée (et signalée)
     audio::watch_new_window(&wv, move |url, user| {
         let _ = p3.send_event(if user { Ev::Open(Some(id), url) } else { Ev::Blocked(id, url) });
     });
@@ -1127,6 +1129,10 @@ fn make_tab(win: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, id: 
     let p7 = proxy.clone();
     watch_url(&wv, move |u| {
         let _ = p7.send_event(Ev::Url(id, u));
+    });
+    let p14 = proxy.clone();
+    audio::watch_close(&wv, move || {
+        let _ = p14.send_event(Ev::Closed(id));
     });
     let cmp = cmp::swap(&wv, "", cmp);
     let _ = match html {
@@ -1755,6 +1761,8 @@ fn main() {
                             t.zoom = z;
                         }
                     }
+                    // page fermée par elle-même (fin d'une connexion ouverte dans un onglet) : l'onglet part, comme dans Chrome
+                    Ev::Closed(id) => shut.push(id),
                     // fenêtre demandée par un script, sans geste : bloquée et signalée dans la barre d'adresse, sauf site autorisé
                     Ev::Blocked(id, url) => {
                         let Some(i) = tabs.iter().position(|t| t.id == id) else { return };

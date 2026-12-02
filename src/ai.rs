@@ -553,7 +553,7 @@ pub fn make_conv(win: &tao::window::Window, ctx: &mut wry::WebContext, proxy: &t
     });
     // un lien cliqué part dans un onglet de Volt ; une fenêtre ouverte par un script sans geste, nulle part
     let p = proxy.clone();
-    crate::audio::watch_new_window_login(&wv, move |u, user| {
+    crate::audio::watch_new_window(&wv, move |u, user| {
         if user {
             let _ = p.send_event(Ev::Open(Some(id), u));
         }
